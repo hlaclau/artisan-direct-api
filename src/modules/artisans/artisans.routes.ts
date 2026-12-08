@@ -135,6 +135,9 @@ const createRouteDef = createRoute({
       description: 'Artisan profile created',
       content: { 'application/json': { schema: artisanSchema } },
     },
+    400: { description: 'Invalid body (for example a SIRET that is not 14 digits)' },
+    401: { description: 'Not signed in' },
+    403: { description: 'Only workers can create an artisan profile' },
     409: {
       description: 'This worker already has a profile, or the SIRET is already used',
       content: { 'application/json': { schema: errorSchema } },
