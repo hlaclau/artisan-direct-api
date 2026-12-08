@@ -15,6 +15,9 @@ const emails = {
   pendingOlder: `admin-artisans-pending-older-${tag}@example.com`,
   pendingNewer: `admin-artisans-pending-newer-${tag}@example.com`,
   approved: `admin-artisans-approved-${tag}@example.com`,
+  incomplete: `admin-artisans-incomplete-${tag}@example.com`,
+  historical: `admin-artisans-historical-${tag}@example.com`,
+  concurrent: `admin-artisans-concurrent-${tag}@example.com`,
 }
 
 const postAuth = (path: string, body: unknown) =>
@@ -337,5 +340,138 @@ describe('POST /api/admin/artisans/:id/reject', () => {
       .where(eq(workerProfile.id, profiles.pendingNewer.id))
     expect(row?.validationStatus).toBe('rejected')
     expect(row?.validationReason).toBe('Missing insurance')
+  })
+})
+
+describe('incomplete artisan profiles', () => {
+  it('does not approve when a concurrent transaction makes the profile incomplete', async () => {
+    const owner = await insertOwner(emails.concurrent)
+    const id = await insertProfile({
+      userId: owner,
+      companyName: 'Concurrent Co',
+      validationStatus: 'pending',
+      createdAt: new Date(),
+    })
+    let release!: () => void
+    let locked!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const ready = new Promise<void>((resolve) => {
+      locked = resolve
+    })
+    const transaction = db.transaction(async (tx) => {
+      await tx.update(workerProfile).set({ phone: null }).where(eq(workerProfile.id, id))
+      locked()
+      await held
+    })
+    await ready
+    const approval = adminRequest(`/api/admin/artisans/${id}/approve`, cookies.admin, {})
+    release()
+    await transaction
+    expect((await approval).status).toBe(409)
+    const [row] = await db.select().from(workerProfile).where(eq(workerProfile.id, id))
+    expect(row).toMatchObject({ validationStatus: 'pending', phone: null })
+  })
+  it('hides incomplete pending profiles and rejects both decisions without changes', async () => {
+    const owner = await insertOwner(emails.incomplete)
+    const id = crypto.randomUUID()
+    await db.insert(workerProfile).values({ id, userId: owner, validationReason: 'unchanged' })
+    const list = await adminRequest('/api/admin/artisans', cookies.admin)
+    const body = (await list.json()) as Artisan[]
+    expect(body.some((row) => row.id === id)).toBe(false)
+    for (const [action, payload] of [
+      ['approve', {}],
+      ['reject', { reason: 'Reason' }],
+    ] as const) {
+      const response = await adminRequest(
+        `/api/admin/artisans/${id}/${action}`,
+        cookies.admin,
+        payload,
+      )
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ message: 'Artisan profile is incomplete' })
+    }
+    const [row] = await db.select().from(workerProfile).where(eq(workerProfile.id, id))
+    expect(row).toMatchObject({ validationStatus: 'pending', validationReason: 'unchanged' })
+  })
+
+  it('keeps historically approved and rejected incomplete profiles visible', async () => {
+    const owner = await insertOwner(emails.historical)
+    const id = crypto.randomUUID()
+    await db.insert(workerProfile).values({ id, userId: owner, validationStatus: 'approved' })
+    for (const status of ['approved', 'rejected'] as const) {
+      await db
+        .update(workerProfile)
+        .set({ validationStatus: status })
+        .where(eq(workerProfile.id, id))
+      const response = await adminRequest(`/api/admin/artisans?status=${status}`, cookies.admin)
+      expect(response.status).toBe(200)
+      expect((await response.json()) as Artisan[]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id, validationStatus: status, companyName: null }),
+        ]),
+      )
+    }
+  })
+
+  it('requires a 14 digit SIRET and nonblank professional fields', async () => {
+    const id = profiles.approved.id
+    await db
+      .update(workerProfile)
+      .set({ validationStatus: 'pending', siret: '1234567890123', companyName: '  ' })
+      .where(eq(workerProfile.id, id))
+    try {
+      expect(
+        (await adminRequest(`/api/admin/artisans/${id}/approve`, cookies.admin, {})).status,
+      ).toBe(409)
+      await db.update(workerProfile).set({ companyName: 'Company' }).where(eq(workerProfile.id, id))
+      expect(
+        (await adminRequest(`/api/admin/artisans/${id}/approve`, cookies.admin, {})).status,
+      ).toBe(409)
+      await db
+        .update(workerProfile)
+        .set({ siret: '1234567890123x' })
+        .where(eq(workerProfile.id, id))
+      expect(
+        (await adminRequest(`/api/admin/artisans/${id}/approve`, cookies.admin, {})).status,
+      ).toBe(409)
+    } finally {
+      await db
+        .update(workerProfile)
+        .set({ validationStatus: 'approved' })
+        .where(eq(workerProfile.id, id))
+    }
+  })
+
+  it('rejects whitespace in each required professional field', async () => {
+    const id = profiles.pendingOlder.id
+    const [original] = await db.select().from(workerProfile).where(eq(workerProfile.id, id))
+    const fields = [
+      'companyName',
+      'phone',
+      'address',
+      'postalCode',
+      'city',
+      'country',
+      'departureAddress',
+      'departurePostalCode',
+      'departureCity',
+    ] as const
+    for (const field of fields) {
+      await db
+        .update(workerProfile)
+        .set({ [field]: '  \t ' })
+        .where(eq(workerProfile.id, id))
+      try {
+        const response = await adminRequest(`/api/admin/artisans/${id}/approve`, cookies.admin, {})
+        expect(response.status).toBe(409)
+      } finally {
+        await db
+          .update(workerProfile)
+          .set({ [field]: original[field] })
+          .where(eq(workerProfile.id, id))
+      }
+    }
   })
 })

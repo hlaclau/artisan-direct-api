@@ -1,5 +1,5 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
-import { eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 
 // Adjust these imports to your project layout
 import { db } from '../../db'
@@ -12,13 +12,13 @@ const validationStatusSchema = z.enum(['pending', 'approved', 'rejected'])
 const artisanSchema = z.object({
   id: z.string(),
   userId: z.string(),
-  companyName: z.string(),
-  siret: z.string(),
-  phone: z.string(),
+  companyName: z.string().nullable(),
+  siret: z.string().nullable(),
+  phone: z.string().nullable(),
   description: z.string().nullable(),
-  address: z.string(),
-  postalCode: z.string(),
-  city: z.string(),
+  address: z.string().nullable(),
+  postalCode: z.string().nullable(),
+  city: z.string().nullable(),
   country: z.string(),
   serviceRadiusKm: z.number().int(),
   validationStatus: z.string(),
@@ -28,6 +28,23 @@ const artisanSchema = z.object({
 })
 
 const errorSchema = z.object({ message: z.string() })
+
+// Used in every decision query so concurrent changes cannot bypass completeness.
+const completeProfile = and(
+  ...[
+    workerProfile.companyName,
+    workerProfile.phone,
+    workerProfile.address,
+    workerProfile.postalCode,
+    workerProfile.city,
+    workerProfile.country,
+    workerProfile.departureAddress,
+    workerProfile.departurePostalCode,
+    workerProfile.departureCity,
+  ].map((column) => sql`${column} IS NOT NULL AND ${column} ~ '[^[:space:]]'`),
+  sql`${workerProfile.siret} ~ '^[0-9]{14}$'`,
+  sql`${workerProfile.serviceRadiusKm} IS NOT NULL`,
+)
 
 const idParamSchema = z.object({
   id: z.string().openapi({ param: { name: 'id', in: 'path' } }),
@@ -86,6 +103,10 @@ const approveRoute = createRoute({
       description: 'Artisan not found',
       content: { 'application/json': { schema: errorSchema } },
     },
+    409: {
+      description: 'Artisan profile is incomplete',
+      content: { 'application/json': { schema: errorSchema } },
+    },
   },
 })
 
@@ -116,6 +137,10 @@ const rejectRoute = createRoute({
       description: 'Artisan not found',
       content: { 'application/json': { schema: errorSchema } },
     },
+    409: {
+      description: 'Artisan profile is incomplete',
+      content: { 'application/json': { schema: errorSchema } },
+    },
   },
 })
 
@@ -129,7 +154,11 @@ adminArtisansRouter.openapi(listRoute, async (c) => {
   const rows = await db
     .select()
     .from(workerProfile)
-    .where(eq(workerProfile.validationStatus, status))
+    .where(
+      status === 'pending'
+        ? and(eq(workerProfile.validationStatus, status), completeProfile)
+        : eq(workerProfile.validationStatus, status),
+    )
     .orderBy(workerProfile.createdAt)
 
   return c.json(rows.map(serialize), 200)
@@ -141,11 +170,16 @@ adminArtisansRouter.openapi(approveRoute, async (c) => {
   const [updated] = await db
     .update(workerProfile)
     .set({ validationStatus: 'approved', validationReason: null })
-    .where(eq(workerProfile.id, id))
+    .where(and(eq(workerProfile.id, id), completeProfile))
     .returning()
 
   if (!updated) {
-    return c.json({ message: 'Artisan not found' }, 404)
+    const [existing] = await db
+      .select({ id: workerProfile.id })
+      .from(workerProfile)
+      .where(eq(workerProfile.id, id))
+    if (!existing) return c.json({ message: 'Artisan not found' }, 404)
+    return c.json({ message: 'Artisan profile is incomplete' }, 409)
   }
 
   return c.json(serialize(updated), 200)
@@ -158,11 +192,16 @@ adminArtisansRouter.openapi(rejectRoute, async (c) => {
   const [updated] = await db
     .update(workerProfile)
     .set({ validationStatus: 'rejected', validationReason: reason })
-    .where(eq(workerProfile.id, id))
+    .where(and(eq(workerProfile.id, id), completeProfile))
     .returning()
 
   if (!updated) {
-    return c.json({ message: 'Artisan not found' }, 404)
+    const [existing] = await db
+      .select({ id: workerProfile.id })
+      .from(workerProfile)
+      .where(eq(workerProfile.id, id))
+    if (!existing) return c.json({ message: 'Artisan not found' }, 404)
+    return c.json({ message: 'Artisan profile is incomplete' }, 409)
   }
 
   return c.json(serialize(updated), 200)

@@ -203,6 +203,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
@@ -683,7 +686,7 @@
         "tags": ["Admin"],
         "operationId": "adminListArtisans",
         "summary": "List artisans to validate",
-        "description": "Paginated, filterable by validation status (ADP-47).",
+        "description": "Filterable by validation status (ADP-47). Pending profiles with incomplete professional details are excluded.",
         "security": [
           {
             "cookieAuth": []
@@ -857,7 +860,7 @@
         "tags": ["Admin"],
         "operationId": "adminApproveArtisan",
         "summary": "Approve an artisan",
-        "description": "Answers 409 if the artisan was already approved or rejected.",
+        "description": "Answers 409 if the artisan profile is incomplete.",
         "security": [
           {
             "cookieAuth": []
@@ -902,7 +905,7 @@
         "tags": ["Admin"],
         "operationId": "adminRejectArtisan",
         "summary": "Reject an artisan",
-        "description": "A reason is required and shown to the artisan. Answers 409 if already decided.",
+        "description": "A reason is required and shown to the artisan. Answers 409 if the artisan profile is incomplete.",
         "security": [
           {
             "cookieAuth": []
@@ -3521,32 +3524,19 @@
       },
       "Me": {
         "type": "object",
-        "required": [
-          "id",
-          "email",
-          "firstName",
-          "lastName",
-          "role",
-          "validationStatus",
-          "createdAt"
-        ],
+        "required": ["id", "email", "name", "role", "validationStatus", "createdAt"],
         "properties": {
           "id": {
-            "type": "string",
-            "format": "uuid"
+            "type": "string"
           },
           "email": {
             "type": "string",
             "format": "email",
             "example": "marie.dupont@example.com"
           },
-          "firstName": {
+          "name": {
             "type": "string",
-            "example": "Marie"
-          },
-          "lastName": {
-            "type": "string",
-            "example": "Dupont"
+            "example": "Marie Dupont"
           },
           "role": {
             "description": "Null until the user has chosen client or artisan (ADP-71)",
@@ -3579,12 +3569,7 @@
       "UpdateMeBody": {
         "type": "object",
         "properties": {
-          "firstName": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "lastName": {
+          "name": {
             "type": "string",
             "minLength": 1,
             "maxLength": 100
