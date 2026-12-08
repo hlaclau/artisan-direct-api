@@ -4,12 +4,15 @@ import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 import { auth } from './auth.ts'
 import { trustedOrigin } from './config.ts'
-import planned from '../contracts/planned.json'
 import { healthRoutes } from './modules/health/health.routes.ts'
 import { adminArtisansRouter } from './modules/admin/admin.artisans.routes.ts'
 import { artisansRouter } from './modules/artisans/artisans.routes.ts'
 
 export const app = new OpenAPIHono()
+
+// Planned contracts are a dev aid: not served (nor shipped in the image) in production.
+const isProd = process.env.NODE_ENV === 'production'
+const planned = isProd ? undefined : (await import('../contracts/planned.json')).default
 
 app.use(logger())
 app.use(
@@ -61,14 +64,16 @@ app.get('/openapi.json', async (c) => {
 })
 
 // Routes agreed with the front but not implemented yet. A route moves to the code once it ships.
-app.get('/openapi-planned.json', (c) => c.json(planned))
+if (planned) app.get('/openapi-planned.json', (c) => c.json(planned))
 
 app.get(
   '/docs',
   Scalar({
     sources: [
       { title: 'Implemented', slug: 'implemented', url: '/openapi.json', default: true },
-      { title: 'Planned (contracts)', slug: 'planned', url: '/openapi-planned.json' },
+      ...(planned
+        ? [{ title: 'Planned (contracts)', slug: 'planned', url: '/openapi-planned.json' }]
+        : []),
     ],
     pageTitle: 'ArtisansDirect API',
     theme: 'deepSpace',
