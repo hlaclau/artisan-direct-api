@@ -165,12 +165,17 @@ describe('POST /api/artisans', () => {
 
   it('creates a pending profile for the signed-in worker', async () => {
     const worker = await createSessionCookie('worker')
+    const [initial] = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, worker.userId))
     const body = payload({ validationStatus: 'approved' })
     const res = await postArtisan(worker.cookie, body)
     const created = (await res.json()) as Artisan
 
     expect(res.status).toBe(201)
     expect(created).toMatchObject({
+      id: initial.id,
       userId: worker.userId,
       companyName: body.companyName,
       siret: body.siret,
@@ -246,5 +251,64 @@ describe('POST /api/artisans', () => {
 
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ message: 'SIRET already used' })
+  })
+  it('creates a profile for a historical worker with no profile', async () => {
+    const worker = await createSessionCookie('worker')
+    await db.delete(workerProfile).where(eq(workerProfile.userId, worker.userId))
+    const res = await postArtisan(worker.cookie, payload())
+    expect(res.status).toBe(201)
+    expect(await res.json()).toMatchObject({ userId: worker.userId, validationStatus: 'pending' })
+  })
+
+  it.each(['approved', 'rejected'] as const)('preserves %s profiles', async (status) => {
+    const worker = await createSessionCookie('worker')
+    await db
+      .update(workerProfile)
+      .set({ validationStatus: status, validationReason: 'preserve' })
+      .where(eq(workerProfile.userId, worker.userId))
+    const [before] = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, worker.userId))
+    expect((await postArtisan(worker.cookie, payload())).status).toBe(409)
+    const [after] = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, worker.userId))
+    expect(after).toEqual(before)
+  })
+
+  it('accepts only one concurrent finalization and preserves the profile id', async () => {
+    const worker = await createSessionCookie('worker')
+    const [before] = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, worker.userId))
+    const responses = await Promise.all([
+      postArtisan(worker.cookie, payload()),
+      postArtisan(worker.cookie, payload()),
+    ])
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 409])
+    const profiles = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, worker.userId))
+    expect(profiles).toHaveLength(1)
+    expect(profiles[0].id).toBe(before.id)
+  })
+
+  it('shows the profile to admins only after finalization', async () => {
+    const worker = await createSessionCookie('worker')
+    const [profile] = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, worker.userId))
+    const list = () =>
+      app.request('/api/admin/artisans', { headers: { cookie: sessions.admin.cookie } })
+    const before = (await (await list()).json()) as { id: string }[]
+    expect(before.some((item) => item.id === profile.id)).toBe(false)
+    expect((await postArtisan(worker.cookie, payload())).status).toBe(201)
+    const after = (await (await list()).json()) as { id: string }[]
+    expect(after.some((item) => item.id === profile.id)).toBe(true)
   })
 })

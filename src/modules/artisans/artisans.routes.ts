@@ -1,9 +1,10 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { auth } from '../../auth.ts'
 import { db } from '../../db/index.ts'
-import { workerProfile } from '../../db/schema.ts'
+import { user, workerProfile } from '../../db/schema.ts'
+import { completeProfile } from './profile-completeness.ts'
 import { requireAuth } from '../../middlewares/require-auth.ts'
 import { requireRole } from '../../middlewares/require-role.ts'
 
@@ -65,28 +66,14 @@ type WorkerProfileRow = typeof workerProfile.$inferSelect
 
 const toCoordinate = (value: string | null) => (value === null ? null : Number(value))
 
-const serialize = (row: WorkerProfileRow): z.infer<typeof artisanSchema> => ({
-  id: row.id,
-  userId: row.userId,
-  companyName: row.companyName,
-  siret: row.siret,
-  phone: row.phone,
-  description: row.description,
-  address: row.address,
-  postalCode: row.postalCode,
-  city: row.city,
-  country: row.country,
-  departureAddress: row.departureAddress,
-  departurePostalCode: row.departurePostalCode,
-  departureCity: row.departureCity,
-  departureLatitude: toCoordinate(row.departureLatitude),
-  departureLongitude: toCoordinate(row.departureLongitude),
-  serviceRadiusKm: row.serviceRadiusKm,
-  validationStatus: row.validationStatus,
-  validationReason: row.validationReason,
-  createdAt: row.createdAt.toISOString(),
-  updatedAt: row.updatedAt.toISOString(),
-})
+const serialize = (row: WorkerProfileRow): z.infer<typeof artisanSchema> =>
+  artisanSchema.parse({
+    ...row,
+    departureLatitude: toCoordinate(row.departureLatitude),
+    departureLongitude: toCoordinate(row.departureLongitude),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  })
 
 const blankToNull = (value: string | null | undefined) => {
   const trimmed = value?.trim()
@@ -121,7 +108,7 @@ const createRouteDef = createRoute({
   tags: ['Artisans'],
   summary: 'Create my artisan profile',
   description:
-    'Creates the signed-in worker profile. Validation stays pending until an admin reviews it.',
+    'Finalizes the existing incomplete pending profile or creates one for a worker without a profile. Both return 201; validation remains pending.',
   request: {
     body: {
       required: true,
@@ -132,14 +119,14 @@ const createRouteDef = createRoute({
   },
   responses: {
     201: {
-      description: 'Artisan profile created',
+      description: 'Artisan profile created or initial pending profile finalized',
       content: { 'application/json': { schema: artisanSchema } },
     },
     400: { description: 'Invalid body (for example a SIRET that is not 14 digits)' },
     401: { description: 'Not signed in' },
     403: { description: 'Only workers can create an artisan profile' },
     409: {
-      description: 'This worker already has a profile, or the SIRET is already used',
+      description: 'The profile is already complete or reviewed, or the SIRET is already used',
       content: { 'application/json': { schema: errorSchema } },
     },
   },
@@ -162,32 +149,22 @@ artisansRouter.openapi(createRouteDef, async (c) => {
   const body = c.req.valid('json')
   const userId = session.user.id
 
-  const [existing] = await db
-    .select({ id: workerProfile.id })
-    .from(workerProfile)
-    .where(eq(workerProfile.userId, userId))
-    .limit(1)
-
-  if (existing) {
-    return c.json({ message: 'Artisan profile already exists' }, 409)
-  }
-
-  const [siretTaken] = await db
-    .select({ id: workerProfile.id })
-    .from(workerProfile)
-    .where(eq(workerProfile.siret, body.siret))
-    .limit(1)
-
-  if (siretTaken) {
-    return c.json({ message: 'SIRET already used' }, 409)
-  }
-
   try {
-    const [created] = await db
-      .insert(workerProfile)
-      .values({
-        id: crypto.randomUUID(),
-        userId,
+    const created = await db.transaction(async (tx) => {
+      // Serialize requests even when an older worker has no profile row yet.
+      await tx.select({ id: user.id }).from(user).where(eq(user.id, userId)).for('update')
+      const [existing] = await tx
+        .select({
+          id: workerProfile.id,
+          status: workerProfile.validationStatus,
+          complete: sql<boolean>`coalesce(${completeProfile}, false)`,
+        })
+        .from(workerProfile)
+        .where(eq(workerProfile.userId, userId))
+        .for('update')
+      if (existing && (existing.status !== 'pending' || existing.complete)) return null
+
+      const values = {
         companyName: body.companyName,
         siret: body.siret,
         phone: body.phone,
@@ -202,14 +179,23 @@ artisansRouter.openapi(createRouteDef, async (c) => {
         departureLatitude: toNumeric(body.departureLatitude),
         departureLongitude: toNumeric(body.departureLongitude),
         serviceRadiusKm: body.serviceRadiusKm ?? 20,
-        validationStatus: 'pending',
-        validationReason: null,
-      })
-      .returning()
-
-    if (!created) throw new Error('Insert returned no row')
-
-    return c.json(serialize(created), 201)
+      }
+      const [row] = existing
+        ? await tx
+            .update(workerProfile)
+            .set(values)
+            .where(eq(workerProfile.id, existing.id))
+            .returning()
+        : await tx
+            .insert(workerProfile)
+            .values({ id: crypto.randomUUID(), userId, ...values })
+            .returning()
+      if (!row) throw new Error('Profile write returned no row')
+      // Parse inside the transaction so an invalid success response cannot commit.
+      return serialize(row)
+    })
+    if (!created) return c.json({ message: 'Artisan profile already exists' }, 409)
+    return c.json(created, 201)
   } catch (error) {
     const constraint = uniqueConstraint(error)
     if (constraint === 'worker_profile_user_id_unique') {

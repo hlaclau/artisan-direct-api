@@ -172,46 +172,6 @@
         }
       }
     },
-    "/api/me/role": {
-      "patch": {
-        "tags": ["Account"],
-        "operationId": "chooseRole",
-        "summary": "Choose the account role (once)",
-        "description": "Only for a signed-in user without a role. `admin` can never be chosen. Answers 409 if a role is already set.",
-        "security": [
-          {
-            "cookieAuth": []
-          }
-        ],
-        "requestBody": {
-          "$ref": "#/components/requestBodies/ChooseRole"
-        },
-        "responses": {
-          "200": {
-            "description": "The user with its new role",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Me"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
     "/api/artisans/me": {
       "get": {
         "tags": ["Artisan"],
@@ -3353,32 +3313,19 @@
       },
       "Me": {
         "type": "object",
-        "required": [
-          "id",
-          "email",
-          "firstName",
-          "lastName",
-          "role",
-          "validationStatus",
-          "createdAt"
-        ],
+        "required": ["id", "email", "name", "role", "validationStatus", "createdAt"],
         "properties": {
           "id": {
-            "type": "string",
-            "format": "uuid"
+            "type": "string"
           },
           "email": {
             "type": "string",
             "format": "email",
             "example": "marie.dupont@example.com"
           },
-          "firstName": {
+          "name": {
             "type": "string",
-            "example": "Marie"
-          },
-          "lastName": {
-            "type": "string",
-            "example": "Dupont"
+            "example": "Marie Dupont"
           },
           "role": {
             "description": "Null until the user has chosen client or artisan (ADP-71)",
@@ -3411,12 +3358,7 @@
       "UpdateMeBody": {
         "type": "object",
         "properties": {
-          "firstName": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100
-          },
-          "lastName": {
+          "name": {
             "type": "string",
             "minLength": 1,
             "maxLength": 100
