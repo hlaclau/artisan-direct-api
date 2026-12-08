@@ -8,6 +8,7 @@ import { healthRoutes } from './modules/health/health.routes.ts'
 import { adminArtisansRouter } from './modules/admin/admin.artisans.routes.ts'
 import { roleRoutes } from './modules/account/role.routes.ts'
 import { artisansRouter } from './modules/artisans/artisans.routes.ts'
+import { artisansSearchRouter } from './modules/artisans/artisans.search.routes.ts'
 
 export const app = new OpenAPIHono()
 
@@ -28,6 +29,8 @@ app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
 app.route('/', healthRoutes)
 app.route('/api/admin/artisans', adminArtisansRouter)
 app.route('/', roleRoutes)
+// Public search first: artisansRouter requires a worker session on every path
+app.route('/api/artisans', artisansSearchRouter)
 app.route('/api/artisans', artisansRouter)
 
 const authBasePath = '/api/auth'
