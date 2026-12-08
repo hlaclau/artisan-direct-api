@@ -678,71 +678,6 @@
         }
       }
     },
-    "/api/admin/artisans": {
-      "get": {
-        "tags": ["Admin"],
-        "operationId": "adminListArtisans",
-        "summary": "List artisans to validate",
-        "description": "Paginated, filterable by validation status (ADP-47).",
-        "security": [
-          {
-            "cookieAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/Page"
-          },
-          {
-            "$ref": "#/components/parameters/PageSize"
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "schema": {
-              "$ref": "#/components/schemas/ValidationStatus"
-            },
-            "example": "pending"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A page of artisans",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "required": ["data", "meta"],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "$ref": "#/components/schemas/AdminArtisanSummary"
-                      }
-                    },
-                    "meta": {
-                      "$ref": "#/components/schemas/PageMeta"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
     "/api/admin/artisans/{id}": {
       "parameters": [
         {
@@ -840,109 +775,6 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/admin/artisans/{id}/approve": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/Id"
-        }
-      ],
-      "post": {
-        "tags": ["Admin"],
-        "operationId": "adminApproveArtisan",
-        "summary": "Approve an artisan",
-        "description": "Answers 409 if the artisan was already approved or rejected.",
-        "security": [
-          {
-            "cookieAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The approved artisan",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AdminArtisanDetail"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      }
-    },
-    "/api/admin/artisans/{id}/reject": {
-      "parameters": [
-        {
-          "$ref": "#/components/parameters/Id"
-        }
-      ],
-      "post": {
-        "tags": ["Admin"],
-        "operationId": "adminRejectArtisan",
-        "summary": "Reject an artisan",
-        "description": "A reason is required and shown to the artisan. Answers 409 if already decided.",
-        "security": [
-          {
-            "cookieAuth": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RejectBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The rejected artisan",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AdminArtisanDetail"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
           },
           "500": {
             "$ref": "#/components/responses/InternalError"
@@ -3856,33 +3688,6 @@
           }
         }
       },
-      "AdminArtisanSummary": {
-        "type": "object",
-        "required": ["id", "firstName", "lastName", "email", "validationStatus", "submittedAt"],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "firstName": {
-            "type": "string"
-          },
-          "lastName": {
-            "type": "string"
-          },
-          "email": {
-            "type": "string",
-            "format": "email"
-          },
-          "validationStatus": {
-            "$ref": "#/components/schemas/ValidationStatus"
-          },
-          "submittedAt": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      },
       "AdminArtisanDetail": {
         "allOf": [
           {
@@ -3911,18 +3716,6 @@
             }
           }
         ]
-      },
-      "RejectBody": {
-        "type": "object",
-        "required": ["reason"],
-        "properties": {
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 1000,
-            "example": "Insurance certificate expired"
-          }
-        }
       },
       "Address": {
         "type": "object",
