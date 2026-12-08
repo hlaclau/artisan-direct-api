@@ -8,6 +8,7 @@ import planned from '../contracts/planned.json'
 import { healthRoutes } from './modules/health/health.routes.ts'
 import { adminArtisansRouter } from './modules/admin/admin.artisans.routes.ts'
 import { roleRoutes } from './modules/account/role.routes.ts'
+import { artisansRouter } from './modules/artisans/artisans.routes.ts'
 
 export const app = new OpenAPIHono()
 
@@ -24,6 +25,7 @@ app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
 app.route('/', healthRoutes)
 app.route('/api/admin/artisans', adminArtisansRouter)
 app.route('/', roleRoutes)
+app.route('/api/artisans', artisansRouter)
 
 const authBasePath = '/api/auth'
 let authSchema: ReturnType<typeof auth.api.generateOpenAPISchema> | undefined
