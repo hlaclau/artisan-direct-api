@@ -109,6 +109,32 @@ describe('Google role selection', () => {
     expect((await db.select().from(user).where(eq(user.id, created.id)))[0].role).toBe('worker')
   })
 
+  it('finalizes the initial Google artisan profile without changing its id', async () => {
+    const { cookie, created } = await createGoogle('finalize')
+    expect((await choose(cookie, 'artisan')).status).toBe(200)
+    const [initial] = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, created.id))
+    const response = await app.request('/api/artisans', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin, cookie },
+      body: JSON.stringify({
+        companyName: 'Google Artisan',
+        siret: '12345678901234',
+        phone: '0612345678',
+        address: '1 rue',
+        postalCode: '75001',
+        city: 'Paris',
+        departureAddress: '1 rue',
+        departurePostalCode: '75001',
+        departureCity: 'Paris',
+      }),
+    })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject({ id: initial.id, validationStatus: 'pending' })
+  })
+
   it('rejects unauthenticated, forbidden roles and untrusted origins', async () => {
     expect((await choose('', 'client')).status).toBe(401)
     const { cookie, created } = await createGoogle('security')

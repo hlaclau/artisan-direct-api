@@ -1,5 +1,6 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
+import { completeProfile } from '../artisans/profile-completeness.ts'
 
 // Adjust these imports to your project layout
 import { db } from '../../db'
@@ -28,23 +29,6 @@ const artisanSchema = z.object({
 })
 
 const errorSchema = z.object({ message: z.string() })
-
-// Used in every decision query so concurrent changes cannot bypass completeness.
-const completeProfile = and(
-  ...[
-    workerProfile.companyName,
-    workerProfile.phone,
-    workerProfile.address,
-    workerProfile.postalCode,
-    workerProfile.city,
-    workerProfile.country,
-    workerProfile.departureAddress,
-    workerProfile.departurePostalCode,
-    workerProfile.departureCity,
-  ].map((column) => sql`${column} IS NOT NULL AND ${column} ~ '[^[:space:]]'`),
-  sql`${workerProfile.siret} ~ '^[0-9]{14}$'`,
-  sql`${workerProfile.serviceRadiusKm} IS NOT NULL`,
-)
 
 const idParamSchema = z.object({
   id: z.string().openapi({ param: { name: 'id', in: 'path' } }),
