@@ -8,7 +8,7 @@ import { healthRoutes } from './modules/health/health.routes.ts'
 import { adminArtisansRouter } from './modules/admin/admin.artisans.routes.ts'
 import { roleRoutes } from './modules/account/role.routes.ts'
 import { artisansRouter } from './modules/artisans/artisans.routes.ts'
-import { artisansSearchRouter } from './modules/artisans/artisans.search.routes.ts'
+import { artisansSearchRouter } from './modules/artisans/search/search.routes.ts'
 
 export const app = new OpenAPIHono()
 
