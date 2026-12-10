@@ -151,10 +151,11 @@ const requireCustomer = (session: Env['Variables']['session']) => {
   return user
 }
 
-// Customers and artisans can read requests; anyone else is turned away.
+// Customers, artisans and admins can read requests; anyone else is turned away.
 const requireParticipant = (session: Env['Variables']['session']): service.Caller => {
   const user = currentUser(session)
-  if (user.role !== 'customer' && user.role !== 'worker') throw new HTTPException(403)
+  if (user.role !== 'customer' && user.role !== 'worker' && user.role !== 'admin')
+    throw new HTTPException(403)
   return { id: user.id, role: user.role }
 }
 
