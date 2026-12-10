@@ -163,10 +163,23 @@ describe('GET /api/interventions', () => {
     expect((await call(cookie, 'GET', '/api/interventions?status=bogus')).status).toBe(400)
   })
 
-  it('answers 401 without a session and 403 to an admin', async () => {
+  it('answers 401 without a session', async () => {
     expect((await call(null, 'GET', '/api/interventions')).status).toBe(401)
+  })
+
+  it('lets an admin read every request but turns other roles away', async () => {
+    const customer = await createSession('customer')
+    const draft = await createDraft(customer.cookie)
     const admin = await createSession('customer')
     await db.update(user).set({ role: 'admin' }).where(eq(user.id, admin.userId))
+
+    const list = await call(admin.cookie, 'GET', '/api/interventions?pageSize=100')
+    const page = (await list.json()) as { data: { id: string }[] }
+    expect(list.status).toBe(200)
+    expect(page.data.some((item) => item.id === draft.id)).toBe(true)
+    expect((await call(admin.cookie, 'GET', `/api/interventions/${draft.id}`)).status).toBe(200)
+
+    await db.update(user).set({ role: 'guest' }).where(eq(user.id, admin.userId))
     expect((await call(admin.cookie, 'GET', '/api/interventions')).status).toBe(403)
   })
 })
