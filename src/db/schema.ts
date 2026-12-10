@@ -10,6 +10,7 @@ import {
   numeric,
   time,
   varchar,
+  unique,
 } from 'drizzle-orm/pg-core'
 
 /* -------------------------------------------------------------------------- */
@@ -124,6 +125,22 @@ export const offeringUnit = pgEnum('offering_unit', [
   'meter',
   'unit',
 ])
+
+export const interventionStatus = pgEnum('intervention_status', [
+  'draft',
+  'submitted',
+  'quoted',
+  'accepted',
+  'scheduled',
+  'in_progress',
+  'completed',
+  'paid',
+  'cancelled',
+])
+
+export const interventionUrgency = pgEnum('intervention_urgency', ['low', 'normal', 'urgent'])
+
+export const submissionStatus = pgEnum('submission_status', ['pending', 'quoted', 'declined'])
 
 /* -------------------------------------------------------------------------- */
 /*                                Worker tables                               */
@@ -280,6 +297,75 @@ export const workerServicePrices = pgTable('worker_service_prices', {
 })
 
 /* -------------------------------------------------------------------------- */
+/*                             Intervention tables                            */
+/* -------------------------------------------------------------------------- */
+
+// Reference list of trades a customer can request an intervention for
+export const trade = pgTable('trade', {
+  id: text('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  name: text('name').notNull(),
+})
+
+export const intervention = pgTable(
+  'intervention',
+  {
+    id: text('id').primaryKey(),
+    customerId: text('customer_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    tradeId: text('trade_id')
+      .notNull()
+      .references(() => trade.id),
+
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    urgency: interventionUrgency('urgency').notNull().default('normal'),
+
+    street: text('street').notNull(),
+    postalCode: varchar('postal_code', { length: 5 }).notNull(),
+    city: text('city').notNull(),
+    latitude: numeric('latitude', { precision: 10, scale: 7 }),
+    longitude: numeric('longitude', { precision: 10, scale: 7 }),
+
+    status: interventionStatus('status').notNull().default('draft'),
+
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at')
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    index('intervention_customerId_idx').on(table.customerId),
+    index('intervention_status_idx').on(table.status),
+  ],
+)
+
+// One row per artisan an intervention request was sent to
+export const interventionSubmission = pgTable(
+  'intervention_submission',
+  {
+    id: text('id').primaryKey(),
+    interventionId: text('intervention_id')
+      .notNull()
+      .references(() => intervention.id, { onDelete: 'cascade' }),
+    workerId: text('worker_id')
+      .notNull()
+      .references(() => workerProfile.id, { onDelete: 'cascade' }),
+    status: submissionStatus('status').notNull().default('pending'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    unique('intervention_submission_intervention_worker_unique').on(
+      table.interventionId,
+      table.workerId,
+    ),
+    index('intervention_submission_workerId_idx').on(table.workerId),
+  ],
+)
+
+/* -------------------------------------------------------------------------- */
 /*                                  Relations                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -347,5 +433,28 @@ export const workerServicePricesRelations = relations(workerServicePrices, ({ on
   service: one(workerServices, {
     fields: [workerServicePrices.serviceId],
     references: [workerServices.id],
+  }),
+}))
+
+export const interventionRelations = relations(intervention, ({ one, many }) => ({
+  customer: one(user, {
+    fields: [intervention.customerId],
+    references: [user.id],
+  }),
+  trade: one(trade, {
+    fields: [intervention.tradeId],
+    references: [trade.id],
+  }),
+  submissions: many(interventionSubmission),
+}))
+
+export const interventionSubmissionRelations = relations(interventionSubmission, ({ one }) => ({
+  intervention: one(intervention, {
+    fields: [interventionSubmission.interventionId],
+    references: [intervention.id],
+  }),
+  worker: one(workerProfile, {
+    fields: [interventionSubmission.workerId],
+    references: [workerProfile.id],
   }),
 }))
