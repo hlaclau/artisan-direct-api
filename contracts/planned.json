@@ -173,38 +173,6 @@
       }
     },
     "/api/artisans/me": {
-      "get": {
-        "tags": ["Artisan"],
-        "operationId": "getArtisanProfile",
-        "summary": "Get my artisan profile",
-        "description": "Includes the validation status and, if rejected, the reason (ADP-118).",
-        "security": [
-          {
-            "cookieAuth": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "My profile",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ArtisanProfile"
-                }
-              }
-            }
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalError"
-          }
-        }
-      },
       "patch": {
         "tags": ["Artisan"],
         "operationId": "updateArtisanProfile",
