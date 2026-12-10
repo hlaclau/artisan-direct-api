@@ -197,6 +197,15 @@ describe('findVisible', () => {
     expect(await service.findVisible(target, draft.id)).toMatchObject({ ok: true })
   })
 
+  it('shows any request to an admin', async () => {
+    const owner = await customer()
+    const draft = await service.createDraft(owner.id, body())
+
+    expect(await service.findVisible({ id: 'admin-id', role: 'admin' }, draft.id)).toMatchObject({
+      ok: true,
+    })
+  })
+
   it('refuses another customer and an artisan it was not sent to', async () => {
     const owner = await customer()
     const stranger = await customer()
