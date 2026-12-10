@@ -49,7 +49,7 @@ const toSubmissionDto = (row: SubmissionRow): SubmissionDto => ({
   createdAt: row.createdAt.toISOString(),
 })
 
-export type Caller = { id: string; role: 'customer' | 'worker' }
+export type Caller = { id: string; role: 'customer' | 'worker' | 'admin' }
 
 // Loads an intervention the customer owns.
 const loadOwned = async (id: string, customerId: string): Promise<Result<InterventionRow>> => {
@@ -88,7 +88,9 @@ export const createDraft = async (customerId: string, body: CreateBody) => {
 // Customers see their own requests, artisans the ones sent to them.
 export const listFor = async (caller: Caller, { status, page, pageSize }: ListQuery) => {
   let scope
-  if (caller.role === 'customer') {
+  if (caller.role === 'admin') {
+    scope = undefined
+  } else if (caller.role === 'customer') {
     scope = eq(intervention.customerId, caller.id)
   } else {
     const [profile] = await db
@@ -126,6 +128,8 @@ export const listFor = async (caller: Caller, { status, page, pageSize }: ListQu
 export const findVisible = async (caller: Caller, id: string): Promise<Result<InterventionDto>> => {
   const [row] = await db.select().from(intervention).where(eq(intervention.id, id))
   if (!row) return fail('not_found')
+
+  if (caller.role === 'admin') return ok(toDto(row))
 
   if (caller.role === 'customer') {
     return row.customerId === caller.id ? ok(toDto(row)) : fail('forbidden')
