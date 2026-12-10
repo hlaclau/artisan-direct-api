@@ -312,3 +312,115 @@ describe('POST /api/artisans', () => {
     expect(after.some((item) => item.id === profile.id)).toBe(true)
   })
 })
+
+const getMe = (cookie: string | undefined) =>
+  app.request('/api/artisans/me', { headers: cookie ? { cookie } : {} })
+
+describe('GET /api/artisans/me', () => {
+  it('returns 401 without a session cookie', async () => {
+    const res = await getMe(undefined)
+
+    expect(res.status).toBe(401)
+  })
+
+  it('returns 403 when the role is not worker', async () => {
+    const [customer, admin] = await Promise.all([
+      getMe(sessions.customer.cookie),
+      getMe(sessions.admin.cookie),
+    ])
+
+    expect(customer.status).toBe(403)
+    expect(admin.status).toBe(403)
+  })
+
+  it('returns 404 when the worker has no profile', async () => {
+    const worker = await createSessionCookie('worker')
+    await db.delete(workerProfile).where(eq(workerProfile.userId, worker.userId))
+
+    const res = await getMe(worker.cookie)
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ message: 'Artisan profile not found' })
+  })
+
+  it('returns 404 while the initial profile is still incomplete', async () => {
+    const worker = await createSessionCookie('worker')
+
+    const res = await getMe(worker.cookie)
+
+    expect(res.status).toBe(404)
+  })
+
+  it('returns the pending profile like the create route serialized it', async () => {
+    const worker = await createSessionCookie('worker')
+    const created = (await (await postArtisan(worker.cookie, payload())).json()) as Artisan
+
+    const res = await getMe(worker.cookie)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(created)
+    expect(created).toMatchObject({
+      userId: worker.userId,
+      departureLatitude: 45.767,
+      departureLongitude: 4.836,
+      serviceRadiusKm: 30,
+      validationStatus: 'pending',
+      validationReason: null,
+    })
+  })
+
+  it('returns an approved profile', async () => {
+    const worker = await createSessionCookie('worker')
+    await postArtisan(worker.cookie, payload())
+    await db
+      .update(workerProfile)
+      .set({ validationStatus: 'approved' })
+      .where(eq(workerProfile.userId, worker.userId))
+
+    const res = await getMe(worker.cookie)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ validationStatus: 'approved', validationReason: null })
+  })
+
+  it('returns the rejection reason of a rejected profile', async () => {
+    const worker = await createSessionCookie('worker')
+    await postArtisan(worker.cookie, payload())
+    await db
+      .update(workerProfile)
+      .set({ validationStatus: 'rejected', validationReason: 'SIRET not found' })
+      .where(eq(workerProfile.userId, worker.userId))
+
+    const res = await getMe(worker.cookie)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      validationStatus: 'rejected',
+      validationReason: 'SIRET not found',
+    })
+  })
+
+  it('only returns the profile of the signed-in worker', async () => {
+    const [first, second] = await Promise.all([
+      createSessionCookie('worker'),
+      createSessionCookie('worker'),
+    ])
+    await Promise.all([postArtisan(first.cookie, payload()), postArtisan(second.cookie, payload())])
+    await db
+      .update(workerProfile)
+      .set({ validationStatus: 'rejected', validationReason: 'first only' })
+      .where(eq(workerProfile.userId, first.userId))
+
+    const [firstRes, secondRes] = await Promise.all([getMe(first.cookie), getMe(second.cookie)])
+    const firstProfile = (await firstRes.json()) as Artisan
+    const secondProfile = (await secondRes.json()) as Artisan
+
+    expect(firstProfile).toMatchObject({ userId: first.userId, validationReason: 'first only' })
+    expect(secondProfile).toMatchObject({
+      userId: second.userId,
+      validationStatus: 'pending',
+      validationReason: null,
+    })
+    expect(secondProfile.id).not.toBe(firstProfile.id)
+  })
+})

@@ -1,5 +1,5 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { auth } from '../../auth.ts'
 import { db } from '../../db/index.ts'
@@ -132,6 +132,26 @@ const createRouteDef = createRoute({
   },
 })
 
+const getRouteDef = createRoute({
+  method: 'get',
+  path: '/me',
+  tags: ['Artisans'],
+  summary: 'Get my artisan profile',
+  description: 'Includes the validation status and, if rejected, the reason.',
+  responses: {
+    200: {
+      description: 'The signed-in worker artisan profile',
+      content: { 'application/json': { schema: artisanSchema } },
+    },
+    401: { description: 'Not signed in' },
+    403: { description: 'Only workers have an artisan profile' },
+    404: {
+      description: 'The worker has not created a complete artisan profile yet',
+      content: { 'application/json': { schema: errorSchema } },
+    },
+  },
+})
+
 type Env = {
   Variables: {
     session: typeof auth.$Infer.Session | null
@@ -206,4 +226,16 @@ artisansRouter.openapi(createRouteDef, async (c) => {
     }
     throw error
   }
+})
+
+artisansRouter.openapi(getRouteDef, async (c) => {
+  const session = c.get('session')
+  if (!session) throw new HTTPException(401)
+
+  const [row] = await db
+    .select()
+    .from(workerProfile)
+    .where(and(eq(workerProfile.userId, session.user.id), completeProfile))
+  if (!row) return c.json({ message: 'Artisan profile not found' }, 404)
+  return c.json(serialize(row), 200)
 })
