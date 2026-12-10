@@ -1,5 +1,5 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { auth } from '../../auth.ts'
 import { db } from '../../db/index.ts'
@@ -146,7 +146,7 @@ const getRouteDef = createRoute({
     401: { description: 'Not signed in' },
     403: { description: 'Only workers have an artisan profile' },
     404: {
-      description: 'The worker has no artisan profile yet',
+      description: 'The worker has not created a complete artisan profile yet',
       content: { 'application/json': { schema: errorSchema } },
     },
   },
@@ -235,7 +235,7 @@ artisansRouter.openapi(getRouteDef, async (c) => {
   const [row] = await db
     .select()
     .from(workerProfile)
-    .where(eq(workerProfile.userId, session.user.id))
+    .where(and(eq(workerProfile.userId, session.user.id), completeProfile))
   if (!row) return c.json({ message: 'Artisan profile not found' }, 404)
   return c.json(serialize(row), 200)
 })
