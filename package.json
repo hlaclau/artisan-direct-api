@@ -15,6 +15,7 @@
     "auth:generate": "bunx @better-auth/cli generate --config src/auth.ts --output src/db/schema.ts -y",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "db:migrate:prod": "bun run src/scripts/migrate.ts",
     "db:studio": "drizzle-kit studio",
     "db:seed:admin": "bun run src/scripts/create-admin.ts",
     "docs:schema": "bun scripts/render-db-schema.ts",

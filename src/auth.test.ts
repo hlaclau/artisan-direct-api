@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { afterAll, describe, expect, it } from 'vitest'
 import { app } from './app.ts'
 import { db } from './db/index.ts'
@@ -12,6 +12,7 @@ const changeEmailSource = `auth-change-email-source-${crypto.randomUUID()}@examp
 const changeEmailTarget = `auth-change-email-target-${crypto.randomUUID()}@example.com`
 const changePasswordEmail = `auth-change-password-${crypto.randomUUID()}@example.com`
 const deleteAccountEmail = `auth-delete-account-${crypto.randomUUID()}@example.com`
+const maliciousRoleEmail = `auth-role-test-${crypto.randomUUID()}@example.com`
 const password = 'correct-horse-battery'
 const updatedPassword = 'correct-horse-battery-new'
 
@@ -26,11 +27,20 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
     body: JSON.stringify(body),
   })
 
-describe('auth', () => {
-  afterAll(async () => {
-    await db.delete(user).where(eq(user.email, email))
-  })
+afterAll(async () => {
+  await db
+    .delete(user)
+    .where(
+      inArray(user.email, [
+        email,
+        beforeHookSignUpEmail,
+        beforeHookUpdateUserEmail,
+        maliciousRoleEmail,
+      ]),
+    )
+})
 
+describe('auth', () => {
   it('signs up a user with email and password', async () => {
     const res = await post('/sign-up/email', {
       email,
@@ -45,9 +55,51 @@ describe('auth', () => {
   })
 
   it('rejects a duplicate email', async () => {
-    const res = await post('/sign-up/email', { email, password, name: 'Test' })
+    const res = await post('/sign-up/email', {
+      email,
+      password,
+      name: 'Test',
+      signupRole: 'customer',
+    })
 
-    expect(res.status).toBeGreaterThanOrEqual(400)
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL' })
+  })
+
+  it('rejects an invalid email', async () => {
+    const res = await post('/sign-up/email', {
+      email: 'not-an-email',
+      password,
+      name: 'Test',
+      signupRole: 'customer',
+    })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: 'VALIDATION_ERROR' })
+  })
+
+  it('rejects a password shorter than eight characters', async () => {
+    const res = await post('/sign-up/email', {
+      email: `short-${crypto.randomUUID()}@example.com`,
+      password: '1234567',
+      name: 'Test',
+      signupRole: 'customer',
+    })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: 'PASSWORD_TOO_SHORT' })
+  })
+
+  it('does not allow an admin role alongside a valid signupRole', async () => {
+    const res = await post('/sign-up/email', {
+      email: maliciousRoleEmail,
+      password,
+      name: 'Test',
+      signupRole: 'customer',
+      role: 'admin',
+    })
+    const users = await db.select().from(user).where(eq(user.email, maliciousRoleEmail))
+    expect(users.every((record) => record.role !== 'admin')).toBe(true)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: 'FIELD_NOT_ALLOWED' })
   })
 
   it('rejects a wrong password', async () => {
@@ -92,8 +144,8 @@ describe('auth', () => {
       message: "signupRole is required and must be 'customer' or 'worker'",
     })
 
-    const rows = await db.select().from(user).where(eq(user.email, email))
-    expect(rows).toHaveLength(1) // because a user already exists
+    const rows = await db.select().from(user).where(eq(user.email, beforeHookSignUpEmail))
+    expect(rows).toHaveLength(0)
   })
 
   it('accepts a role listed in SIGNUP_ROLES', async () => {
@@ -139,11 +191,19 @@ describe('/update-user', () => {
       email: beforeHookUpdateUserEmail,
       password,
       name: 'Test',
+      signupRole: 'customer',
     })
     const cookie = signUp.headers
       .getSetCookie()
       .map((c) => c.split(';')[0])
       .join('; ')
+
+    expect(signUp.status).toBe(200)
+    expect(cookie).not.toBe('')
+    const session = await app.request('/api/auth/get-session', { headers: { cookie } })
+    expect((await session.json()) as unknown).toMatchObject({
+      user: { email: beforeHookUpdateUserEmail },
+    })
 
     const res = await post('/update-user', { role: 'admin' }, { cookie })
 
@@ -250,21 +310,12 @@ describe('/delete-user', () => {
       .getSetCookie()
       .map((value) => value.split(';')[0])
       .join('; ')
-    const workerId = crypto.randomUUID()
-
-    await db.insert(workerProfile).values({
-      id: workerId,
-      userId: signUpBody.user.id,
-      companyName: 'Test Artisan',
-      siret: Date.now().toString().padStart(14, '0').slice(-14),
-      phone: '+33123456789',
-      address: '1 rue de Test',
-      postalCode: '75001',
-      city: 'Paris',
-      departureAddress: '1 rue de Test',
-      departurePostalCode: '75001',
-      departureCity: 'Paris',
-    })
+    const [createdProfile] = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, signUpBody.user.id))
+    if (!createdProfile) throw new Error('Worker profile was not created on signup')
+    const workerId = createdProfile.id
 
     const response = await post('/delete-user', {}, { cookie })
     const body = await response.json()

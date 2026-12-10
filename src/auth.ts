@@ -17,7 +17,7 @@ export const auth = betterAuth({
   baseURL: process.env.BETTER_AUTH_URL,
   trustedOrigins: [trustedOrigin],
   secret: process.env.BETTER_AUTH_SECRET,
-  database: drizzleAdapter(db, { provider: 'pg', schema }),
+  database: drizzleAdapter(db, { provider: 'pg', schema, transaction: true }),
   emailAndPassword: { enabled: true },
   user: {
     changeEmail: {
@@ -66,6 +66,12 @@ export const auth = betterAuth({
     user: {
       create: {
         before: async (user, ctx) => {
+          if (
+            (ctx?.path === '/callback/:id' && ctx.params?.id === 'google') ||
+            (ctx?.path === '/sign-in/social' && ctx.body?.provider === 'google')
+          ) {
+            return { data: { ...user, role: null } }
+          }
           if (ctx?.path !== '/sign-up/email') return { data: user }
           const role = isSignupRole(ctx.body?.signupRole) ? ctx.body.signupRole : 'customer'
           return { data: { ...user, role } }

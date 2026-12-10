@@ -1,5 +1,5 @@
 {
-  "id": "c5108534-d074-4732-936c-269a3a665969",
+  "id": "dc059628-22f5-421c-964c-524478cc62af",
   "prevId": "17ddddbd-324d-4b3c-8696-3d95edb9cbd8",
   "version": "7",
   "dialect": "postgresql",
@@ -711,19 +711,19 @@
           "name": "company_name",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "siret": {
           "name": "siret",
           "type": "varchar(14)",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "phone": {
           "name": "phone",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "description": {
           "name": "description",
@@ -735,19 +735,19 @@
           "name": "address",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "postal_code": {
           "name": "postal_code",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "city": {
           "name": "city",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "country": {
           "name": "country",
@@ -760,19 +760,19 @@
           "name": "departure_address",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "departure_postal_code": {
           "name": "departure_postal_code",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "departure_city": {
           "name": "departure_city",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "departure_latitude": {
           "name": "departure_latitude",
@@ -833,7 +833,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "no action",
           "onUpdate": "no action"
         }
       },

@@ -37,4 +37,22 @@ describe('planned contract', () => {
     expect(untagged).toEqual([])
     expect(withoutServerError).toEqual([])
   })
+
+  it('does not repeat a route that is already implemented', async () => {
+    type Paths = Record<string, Record<string, unknown>>
+    const { paths: implemented } = (await (await app.request('/openapi.json')).json()) as {
+      paths: Paths
+    }
+    const { paths: planned } = (await (await app.request('/openapi-planned.json')).json()) as {
+      paths: Paths
+    }
+
+    const overlap = Object.entries(planned).flatMap(([path, item]) =>
+      Object.keys(item)
+        .filter((method) => implemented[path]?.[method])
+        .map((method) => `${method} ${path}`),
+    )
+
+    expect(overlap).toEqual([])
+  })
 })

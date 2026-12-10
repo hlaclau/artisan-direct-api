@@ -137,21 +137,21 @@ export const workerProfile = pgTable('worker_profile', {
     .references(() => user.id, { onDelete: 'cascade' }),
 
   // Company information
-  companyName: text('company_name').notNull(),
-  siret: varchar('siret', { length: 14 }).notNull().unique(),
-  phone: text('phone').notNull(),
+  companyName: text('company_name'),
+  siret: varchar('siret', { length: 14 }).unique(),
+  phone: text('phone'),
   description: text('description'),
 
   // Company address
-  address: text('address').notNull(),
-  postalCode: text('postal_code').notNull(),
-  city: text('city').notNull(),
+  address: text('address'),
+  postalCode: text('postal_code'),
+  city: text('city'),
   country: text('country').notNull().default('France'),
 
   // Working area
-  departureAddress: text('departure_address').notNull(),
-  departurePostalCode: text('departure_postal_code').notNull(),
-  departureCity: text('departure_city').notNull(),
+  departureAddress: text('departure_address'),
+  departurePostalCode: text('departure_postal_code'),
+  departureCity: text('departure_city'),
   departureLatitude: numeric('departure_latitude', { precision: 10, scale: 7 }),
   departureLongitude: numeric('departure_longitude', {
     precision: 10,

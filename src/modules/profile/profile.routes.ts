@@ -33,7 +33,8 @@ const uploadAvatarSchema = z.object({
   file: z
     .file()
     .max(MAX_AVATAR_SIZE)
-    .mime([...ALLOWED_IMAGE_TYPES]),
+    .mime([...ALLOWED_IMAGE_TYPES])
+    .openapi({ type: 'string', format: 'binary' }),
 })
 
 const uploadAvatarRoute = createRoute({

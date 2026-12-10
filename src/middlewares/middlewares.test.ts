@@ -13,6 +13,7 @@ const emails = {
   worker: `mw-worker-${crypto.randomUUID()}@example.com`,
   admin: `mw-admin-${crypto.randomUUID()}@example.com`,
 } satisfies Record<Role, string>
+const nullRoleEmail = `mw-null-${crypto.randomUUID()}@example.com`
 
 const post = (path: string, body: unknown) =>
   app.request(`/api/auth${path}`, {
@@ -44,20 +45,42 @@ const createSessionCookie = async (role: Role) => {
 const testApp = new Hono()
 testApp.get('/protected', requireAuth, (c) => c.json({ ok: true }))
 testApp.get('/admin', requireAuth, requireRole(['admin']), (c) => c.json({ ok: true }))
+testApp.get('/customer', requireAuth, requireRole(['customer']), (c) => c.json({ ok: true }))
+testApp.get('/worker', requireAuth, requireRole(['worker']), (c) => c.json({ ok: true }))
 testApp.get('/staff', requireAuth, requireRole(['worker', 'admin']), (c) => c.json({ ok: true }))
 // requireRole without requireAuth in front: session is never set
 testApp.get('/role-only', requireRole(['admin']), (c) => c.json({ ok: true }))
 
 const cookies = {} as Record<Role, string>
+let nullRoleCookie = ''
+
+async function createNullRoleSession() {
+  const signup = await post('/sign-up/email', {
+    email: nullRoleEmail,
+    password,
+    name: 'No role',
+    signupRole: 'customer',
+  })
+  expect(signup.status).toBe(200)
+  await db.update(user).set({ role: null }).where(eq(user.email, nullRoleEmail))
+  const signIn = await post('/sign-in/email', { email: nullRoleEmail, password })
+  expect(signIn.status).toBe(200)
+  nullRoleCookie = signIn.headers
+    .getSetCookie()
+    .map((c) => c.split(';')[0])
+    .join('; ')
+  expect(nullRoleCookie).not.toBe('')
+}
 
 beforeAll(async () => {
   cookies.customer = await createSessionCookie('customer')
   cookies.worker = await createSessionCookie('worker')
   cookies.admin = await createSessionCookie('admin')
+  await createNullRoleSession()
 })
 
 afterAll(async () => {
-  await db.delete(user).where(inArray(user.email, Object.values(emails)))
+  await db.delete(user).where(inArray(user.email, [...Object.values(emails), nullRoleEmail]))
 })
 
 describe('requireAuth', () => {
@@ -86,6 +109,17 @@ describe('requireAuth', () => {
 })
 
 describe('requireRole', () => {
+  it.each(['/customer', '/worker', '/admin'])(
+    'rejects an authenticated user without a role on %s',
+    async (path) => {
+      const current = await testApp.request('/protected', { headers: { cookie: nullRoleCookie } })
+      expect(current.status).toBe(200)
+      const stored = await db.select().from(user).where(eq(user.email, nullRoleEmail))
+      expect(stored[0]?.role).toBeNull()
+      const res = await testApp.request(path, { headers: { cookie: nullRoleCookie } })
+      expect(res.status).toBe(403)
+    },
+  )
   it('returns 401 when no session is set in the context', async () => {
     const res = await testApp.request('/role-only')
 
