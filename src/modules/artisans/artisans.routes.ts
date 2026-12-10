@@ -8,34 +8,42 @@ import { completeProfile } from './profile-completeness.ts'
 import { requireAuth } from '../../middlewares/require-auth.ts'
 import { requireRole } from '../../middlewares/require-role.ts'
 
-const createArtisanBodySchema = z
-  .object({
-    companyName: z.string().trim().min(1).max(200),
-    siret: z.string().regex(/^\d{14}$/, 'SIRET must be 14 digits'),
-    phone: z.string().trim().min(6).max(20),
-    description: z.string().trim().max(2000).nullish(),
-    address: z.string().trim().min(1).max(300),
-    postalCode: z.string().trim().min(1).max(10),
-    city: z.string().trim().min(1).max(100),
-    country: z.string().trim().min(1).max(100).nullish(),
-    departureAddress: z.string().trim().min(1).max(300),
-    departurePostalCode: z.string().trim().min(1).max(10),
-    departureCity: z.string().trim().min(1).max(100),
-    departureLatitude: z.number().min(-90).max(90).nullish(),
-    departureLongitude: z.number().min(-180).max(180).nullish(),
-    serviceRadiusKm: z.number().int().min(1).max(100).nullish(),
-  })
-  .superRefine((body, ctx) => {
-    const hasLatitude = body.departureLatitude != null
-    const hasLongitude = body.departureLongitude != null
-    if (hasLatitude === hasLongitude) return
+const artisanFields = {
+  companyName: z.string().trim().min(1).max(200),
+  siret: z.string().regex(/^\d{14}$/, 'SIRET must be 14 digits'),
+  phone: z.string().trim().min(6).max(20),
+  description: z.string().trim().max(2000).nullish(),
+  address: z.string().trim().min(1).max(300),
+  postalCode: z.string().trim().min(1).max(10),
+  city: z.string().trim().min(1).max(100),
+  country: z.string().trim().min(1).max(100).nullish(),
+  departureAddress: z.string().trim().min(1).max(300),
+  departurePostalCode: z.string().trim().min(1).max(10),
+  departureCity: z.string().trim().min(1).max(100),
+  departureLatitude: z.number().min(-90).max(90).nullish(),
+  departureLongitude: z.number().min(-180).max(180).nullish(),
+  serviceRadiusKm: z.number().int().min(1).max(100).nullish(),
+}
 
-    ctx.addIssue({
-      code: 'custom',
-      message: 'departureLatitude and departureLongitude must be set together',
-      path: [hasLatitude ? 'departureLongitude' : 'departureLatitude'],
-    })
+const coordinatesTogether = (
+  body: { departureLatitude?: number | null; departureLongitude?: number | null },
+  ctx: z.RefinementCtx,
+) => {
+  const hasLatitude = body.departureLatitude != null
+  const hasLongitude = body.departureLongitude != null
+  if (hasLatitude === hasLongitude) return
+
+  ctx.addIssue({
+    code: 'custom',
+    message: 'departureLatitude and departureLongitude must be set together',
+    path: [hasLatitude ? 'departureLongitude' : 'departureLatitude'],
   })
+}
+
+const createArtisanBodySchema = z.object(artisanFields).superRefine(coordinatesTogether)
+
+// PUT takes the same fields as the create route, but rejects unknown ones.
+const replaceArtisanBodySchema = z.strictObject(artisanFields).superRefine(coordinatesTogether)
 
 const artisanSchema = z.object({
   id: z.string(),
@@ -81,6 +89,24 @@ const blankToNull = (value: string | null | undefined) => {
 }
 
 const toNumeric = (value: number | null | undefined) => (value == null ? null : value.toFixed(7))
+
+// Editable columns from a create/replace body; omitted optional fields get their defaults.
+const toProfileValues = (body: z.infer<typeof createArtisanBodySchema>) => ({
+  companyName: body.companyName,
+  siret: body.siret,
+  phone: body.phone,
+  description: blankToNull(body.description),
+  address: body.address,
+  postalCode: body.postalCode,
+  city: body.city,
+  country: body.country ?? 'France',
+  departureAddress: body.departureAddress,
+  departurePostalCode: body.departurePostalCode,
+  departureCity: body.departureCity,
+  departureLatitude: toNumeric(body.departureLatitude),
+  departureLongitude: toNumeric(body.departureLongitude),
+  serviceRadiusKm: body.serviceRadiusKm ?? 20,
+})
 
 const uniqueConstraint = (error: unknown): string | undefined => {
   const seen = new Set<unknown>()
@@ -184,22 +210,7 @@ artisansRouter.openapi(createRouteDef, async (c) => {
         .for('update')
       if (existing && (existing.status !== 'pending' || existing.complete)) return null
 
-      const values = {
-        companyName: body.companyName,
-        siret: body.siret,
-        phone: body.phone,
-        description: blankToNull(body.description),
-        address: body.address,
-        postalCode: body.postalCode,
-        city: body.city,
-        country: body.country ?? 'France',
-        departureAddress: body.departureAddress,
-        departurePostalCode: body.departurePostalCode,
-        departureCity: body.departureCity,
-        departureLatitude: toNumeric(body.departureLatitude),
-        departureLongitude: toNumeric(body.departureLongitude),
-        serviceRadiusKm: body.serviceRadiusKm ?? 20,
-      }
+      const values = toProfileValues(body)
       const [row] = existing
         ? await tx
             .update(workerProfile)
@@ -240,60 +251,32 @@ artisansRouter.openapi(getRouteDef, async (c) => {
   return c.json(serialize(row), 200)
 })
 
-const updateArtisanBodySchema = z
-  .strictObject({
-    ...createArtisanBodySchema.shape,
-    country: z.string().trim().min(1).max(100),
-    serviceRadiusKm: z.number().int().min(1).max(100),
-  })
-  .partial()
-  .superRefine((body, ctx) => {
-    if (Object.keys(body).length === 0) {
-      ctx.addIssue({ code: 'custom', message: 'At least one field is required' })
-      return
-    }
-
-    const { departureLatitude: latitude, departureLongitude: longitude } = body
-    if (
-      (latitude === undefined) === (longitude === undefined) &&
-      (latitude == null) === (longitude == null)
-    ) {
-      return
-    }
-
-    ctx.addIssue({
-      code: 'custom',
-      message: 'departureLatitude and departureLongitude must be set together',
-      path: [latitude == null ? 'departureLatitude' : 'departureLongitude'],
-    })
-  })
-
-const updateRouteDef = createRoute({
-  method: 'patch',
+const replaceRouteDef = createRoute({
+  method: 'put',
   path: '/me',
   tags: ['Artisans'],
-  summary: 'Update my artisan profile',
+  summary: 'Replace my artisan profile',
   description:
-    'Partially updates the signed-in worker profile once it has been finalized with `POST /api/artisans`. Only the fields sent are changed; companyName, siret, phone, address, postalCode, city, country, the departure address, serviceRadiusKm and the coordinates cannot be blanked, and description can be cleared with null. The validation status and reason never change here: an approved or rejected profile keeps its status, and an admin remains the only one who can change it.',
+    'Replaces the editable fields of the signed-in worker profile once it has been finalized with `POST /api/artisans`. The body is the same as for the create route: optional fields that are omitted or null are reset (description to null, country to France, coordinates to null, serviceRadiusKm to 20). The validation status and reason never change here: an approved or rejected profile keeps its status, and an admin remains the only one who can change it.',
   request: {
     body: {
       required: true,
       content: {
-        'application/json': { schema: updateArtisanBodySchema },
+        'application/json': { schema: replaceArtisanBodySchema },
       },
     },
   },
   responses: {
     200: {
-      description: 'Updated artisan profile',
+      description: 'Replaced artisan profile',
       content: { 'application/json': { schema: artisanSchema } },
     },
     400: {
       description:
-        'Invalid body (for example a SIRET that is not 14 digits, an empty body or an unknown field)',
+        'Invalid body (for example a missing required field, a SIRET that is not 14 digits or an unknown field)',
     },
     401: { description: 'Not signed in' },
-    403: { description: 'Only workers can update an artisan profile' },
+    403: { description: 'Only workers can replace an artisan profile' },
     404: {
       description: 'The worker has no artisan profile',
       content: { 'application/json': { schema: errorSchema } },
@@ -305,24 +288,17 @@ const updateRouteDef = createRoute({
   },
 })
 
-artisansRouter.openapi(updateRouteDef, async (c) => {
+artisansRouter.openapi(replaceRouteDef, async (c) => {
   const session = c.get('session')
   if (!session) throw new HTTPException(401)
 
-  const { description, departureLatitude, departureLongitude, ...fields } = c.req.valid('json')
+  const body = c.req.valid('json')
   const userId = session.user.id
 
   try {
     const [updated] = await db
       .update(workerProfile)
-      .set({
-        ...fields,
-        ...(description !== undefined && { description: blankToNull(description) }),
-        ...(departureLatitude !== undefined && {
-          departureLatitude: toNumeric(departureLatitude),
-          departureLongitude: toNumeric(departureLongitude),
-        }),
-      })
+      .set(toProfileValues(body))
       .where(and(eq(workerProfile.userId, userId), completeProfile))
       .returning()
     if (updated) return c.json(serialize(updated), 200)
