@@ -1,14 +1,14 @@
 import { eq, inArray } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { app } from '../../app.ts'
-import { db } from '../../db/index.ts'
+import { app } from '../../../app.ts'
+import { db } from '../../../db/index.ts'
 import {
   user,
   workerPhotos,
   workerProfile,
   workerServicePrices,
   workerServices,
-} from '../../db/schema.ts'
+} from '../../../db/schema.ts'
 
 // Tests share one database: every artisan carries this tag so searches only see ours
 const tag = `t${crypto.randomUUID().slice(0, 8)}`
