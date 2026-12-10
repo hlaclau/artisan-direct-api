@@ -211,6 +211,36 @@ describe('GET /api/artisans', () => {
     expect((await search({ lat: 43.3, lng: 5.4 })).body.data).toEqual([])
   })
 
+  it('sorts by price with artisans without a rate last, and by name for the rating sort', async () => {
+    expect(names((await search({ sort: 'price' })).body)).toEqual([
+      'Martin Plomberie',
+      'Durand Électricité',
+      'Rhône Électricité',
+      'Sans zone',
+    ])
+    // There are no ratings yet: the rating sort falls back to the name order
+    expect(names((await search({ sort: 'rating' })).body)).toEqual([
+      'Durand Électricité',
+      'Martin Plomberie',
+      'Rhône Électricité',
+      'Sans zone',
+    ])
+  })
+
+  it('returns nothing for a minimum rating while there are no reviews', async () => {
+    const { res, body } = await search({ minRating: 3 })
+    expect(res.status).toBe(200)
+    expect(body.data).toEqual([])
+    expect(body.meta.total).toBe(0)
+  })
+
+  it('does not keep artisans without a rate when a maximum hourly rate is set', async () => {
+    expect(names((await search({ maxHourlyRate: 1000 })).body)).toEqual([
+      'Durand Électricité',
+      'Martin Plomberie',
+    ])
+  })
+
   it('paginates', async () => {
     const { body } = await search({ pageSize: 2, page: 2 })
     expect(body.meta).toEqual({ page: 2, pageSize: 2, total: 4 })
@@ -256,6 +286,28 @@ describe('GET /api/artisans/{id}', () => {
   it('leaves /me to the routes behind it instead of answering 404', async () => {
     // No GET /me route exists yet: the worker middleware answers 401 without a session
     expect((await get('me')).status).toBe(401)
+  })
+})
+
+describe('incomplete approved profiles', () => {
+  it('falls back to the account name and to the company address', async () => {
+    const id = await createArtisan({ name: 'Sans société', ...lyon })
+    await db
+      .update(workerProfile)
+      .set({ companyName: '  ', departureAddress: null })
+      .where(eq(workerProfile.id, id))
+
+    const body = (await (await app.request(`/api/artisans/${id}`)).json()) as Summary & {
+      serviceArea: { address: string }
+    }
+    expect(body.displayName).toBe('Sans société')
+    expect(body.serviceArea.address).toBe('1 rue du Test')
+
+    await db.update(workerProfile).set({ address: null }).where(eq(workerProfile.id, id))
+    const again = (await (await app.request(`/api/artisans/${id}`)).json()) as {
+      serviceArea: { address: string }
+    }
+    expect(again.serviceArea.address).toBe('')
   })
 })
 
