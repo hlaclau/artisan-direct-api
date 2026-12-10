@@ -64,6 +64,7 @@ Copy `.env.example` to `.env`.
 | `BETTER_AUTH_SECRET`   | Random string of 32+ characters, signs sessions                                     |
 | `GOOGLE_CLIENT_ID`     | Google OAuth client ID                                                              |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret                                                          |
+| `UPLOADS_DIRECTORY`    | Local upload directory (default `uploads/`); mount persistent storage in production |
 
 ## API contract
 
@@ -71,12 +72,20 @@ The OpenAPI document is served at http://localhost:3000/openapi.json, with inter
 
 Code is organised by bounded context under `src/modules/<context>/`.
 
+### Profile photos
+
+Authenticated users can upload or replace their profile photo with `POST /api/profile/avatar` using the multipart field `file` (JPEG, PNG or WebP, up to 5 MB). The API decodes accepted images and re-encodes them as WebP, resizing to fit within 512 × 512 pixels before storage. The returned image URL is served publicly from `GET /api/profile/avatar/{filename}`. These public uploads are only for profile photos; identity and verification documents need a separate private-storage flow.
+
+Uploads are stored under `UPLOADS_DIRECTORY` (default `uploads/`). Configure a persistent volume for this directory in production.
+
 ## Authentication
 
 [Better Auth](https://www.better-auth.com) is mounted at `/api/auth/*` (config in `src/auth.ts`). Sessions are cookie-based and stored in PostgreSQL.
 
 - All endpoints are listed in the Scalar docs at `/docs` (tag **Auth**)
 - Email/password: `POST /api/auth/sign-up/email`, `POST /api/auth/sign-in/email`
+- Password changes require the current password. Email changes are applied immediately for unverified accounts; email confirmation is not configured yet.
+- Account deletion: `POST /api/auth/delete-user` deletes the signed-in account and linked artisan profile. A recent session is required.
 - Google: `POST /api/auth/sign-in/social` with `{ "provider": "google", "callbackURL": "..." }` returns the Google URL to redirect to
 - Session: `GET /api/auth/get-session`, sign out with `POST /api/auth/sign-out`
 

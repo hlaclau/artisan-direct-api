@@ -134,7 +134,7 @@ export const workerProfile = pgTable('worker_profile', {
   userId: text('user_id')
     .notNull()
     .unique()
-    .references(() => user.id),
+    .references(() => user.id, { onDelete: 'cascade' }),
 
   // Company information
   companyName: text('company_name'),

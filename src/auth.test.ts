@@ -2,13 +2,19 @@ import { eq, inArray } from 'drizzle-orm'
 import { afterAll, describe, expect, it } from 'vitest'
 import { app } from './app.ts'
 import { db } from './db/index.ts'
-import { user } from './db/schema.ts'
+import { user, workerProfile } from './db/schema.ts'
 
 const email = `auth-test-${crypto.randomUUID()}@example.com`
 const beforeHookSignUpEmail = `auth-before-hook-test-${crypto.randomUUID()}@example.com`
 const beforeHookUpdateUserEmail = `auth-before-hook-test-${crypto.randomUUID()}@example.com`
+const profileUpdateEmail = `auth-profile-update-test-${crypto.randomUUID()}@example.com`
+const changeEmailSource = `auth-change-email-source-${crypto.randomUUID()}@example.com`
+const changeEmailTarget = `auth-change-email-target-${crypto.randomUUID()}@example.com`
+const changePasswordEmail = `auth-change-password-${crypto.randomUUID()}@example.com`
+const deleteAccountEmail = `auth-delete-account-${crypto.randomUUID()}@example.com`
 const maliciousRoleEmail = `auth-role-test-${crypto.randomUUID()}@example.com`
 const password = 'correct-horse-battery'
+const updatedPassword = 'correct-horse-battery-new'
 
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   app.request(`/api/auth${path}`, {
@@ -155,6 +161,31 @@ describe('auth', () => {
 })
 
 describe('/update-user', () => {
+  afterAll(async () => {
+    await db.delete(user).where(eq(user.email, profileUpdateEmail))
+  })
+
+  it('updates the authenticated user name', async () => {
+    const signUp = await post('/sign-up/email', {
+      email: profileUpdateEmail,
+      password,
+      name: 'Alice Martin',
+      signupRole: 'customer',
+    })
+    const cookie = signUp.headers
+      .getSetCookie()
+      .map((c) => c.split(';')[0])
+      .join('; ')
+
+    const res = await post('/update-user', { name: 'Alicia Martin' }, { cookie })
+    const session = await app.request('/api/auth/get-session', { headers: { cookie } })
+    const body = (await session.json()) as { user: { name: string } }
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ status: true })
+    expect(body.user.name).toBe('Alicia Martin')
+  })
+
   it('returns 403 when the body contains a role', async () => {
     const signUp = await post('/sign-up/email', {
       email: beforeHookUpdateUserEmail,
@@ -178,5 +209,129 @@ describe('/update-user', () => {
 
     expect(res.status).toBe(403)
     expect(await res.json()).toMatchObject({ message: 'Role cannot be changed here' })
+  })
+})
+
+describe('/change-email', () => {
+  afterAll(async () => {
+    await db.delete(user).where(eq(user.email, changeEmailSource))
+    await db.delete(user).where(eq(user.email, changeEmailTarget))
+  })
+
+  it('updates an unverified email directly and refreshes the session', async () => {
+    const signUp = await post('/sign-up/email', {
+      email: changeEmailSource,
+      password,
+      name: 'Alice Martin',
+      signupRole: 'customer',
+    })
+    const cookie = signUp.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ')
+
+    const response = await post('/change-email', { newEmail: changeEmailTarget }, { cookie })
+    const updatedCookies = response.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ')
+    const sessionResponse = await app.request('/api/auth/get-session', {
+      headers: { cookie: updatedCookies || cookie },
+    })
+    const session = (await sessionResponse.json()) as {
+      user: { email: string; emailVerified: boolean }
+    }
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ status: true })
+    expect(session.user.email).toBe(changeEmailTarget)
+    expect(session.user.emailVerified).toBe(false)
+  })
+})
+
+describe('/change-password', () => {
+  afterAll(async () => {
+    await db.delete(user).where(eq(user.email, changePasswordEmail))
+  })
+
+  it('requires the current password and accepts the new password', async () => {
+    const signUp = await post('/sign-up/email', {
+      email: changePasswordEmail,
+      password,
+      name: 'Alice Martin',
+      signupRole: 'customer',
+    })
+    const cookie = signUp.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ')
+
+    const rejected = await post(
+      '/change-password',
+      { currentPassword: 'wrong-password', newPassword: updatedPassword },
+      { cookie },
+    )
+    expect(rejected.status).toBe(400)
+
+    const response = await post(
+      '/change-password',
+      { currentPassword: password, newPassword: updatedPassword },
+      { cookie },
+    )
+    const oldPasswordSignIn = await post('/sign-in/email', {
+      email: changePasswordEmail,
+      password,
+    })
+    const newPasswordSignIn = await post('/sign-in/email', {
+      email: changePasswordEmail,
+      password: updatedPassword,
+    })
+
+    expect(response.status).toBe(200)
+    expect(oldPasswordSignIn.status).toBe(401)
+    expect(newPasswordSignIn.status).toBe(200)
+  })
+})
+
+describe('/delete-user', () => {
+  afterAll(async () => {
+    await db.delete(user).where(eq(user.email, deleteAccountEmail))
+  })
+
+  it('deletes the user and linked artisan profile so the account cannot sign in again', async () => {
+    const signUp = await post('/sign-up/email', {
+      email: deleteAccountEmail,
+      password,
+      name: 'Test Artisan',
+      signupRole: 'worker',
+    })
+    const signUpBody = (await signUp.json()) as { user: { id: string } }
+    const cookie = signUp.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ')
+    const [createdProfile] = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, signUpBody.user.id))
+    if (!createdProfile) throw new Error('Worker profile was not created on signup')
+    const workerId = createdProfile.id
+
+    const response = await post('/delete-user', {}, { cookie })
+    const body = await response.json()
+    const deletedUsers = await db.select().from(user).where(eq(user.email, deleteAccountEmail))
+    const deletedProfiles = await db
+      .select()
+      .from(workerProfile)
+      .where(eq(workerProfile.id, workerId))
+    const session = await app.request('/api/auth/get-session', { headers: { cookie } })
+    const signIn = await post('/sign-in/email', { email: deleteAccountEmail, password })
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({ success: true, message: 'User deleted' })
+    expect(deletedUsers).toHaveLength(0)
+    expect(deletedProfiles).toHaveLength(0)
+    expect(await session.json()).toBeNull()
+    expect(signIn.status).toBe(401)
   })
 })
