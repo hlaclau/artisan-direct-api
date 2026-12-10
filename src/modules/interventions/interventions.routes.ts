@@ -1,110 +1,20 @@
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi'
-import { and, asc, count, desc, eq, inArray } from 'drizzle-orm'
 import { HTTPException } from 'hono/http-exception'
 import { auth } from '../../auth.ts'
-import { db } from '../../db/index.ts'
-import {
-  intervention,
-  interventionStatus,
-  interventionSubmission,
-  trade,
-  workerProfile,
-} from '../../db/schema.ts'
 import { requireAuth } from '../../middlewares/require-auth.ts'
-import { completeProfile } from '../artisans/profile-completeness.ts'
-
-const statusSchema = z.enum(interventionStatus.enumValues)
-const urgencySchema = z.enum(['low', 'normal', 'urgent'])
-
-const addressSchema = z.object({
-  street: z.string().trim().min(1).max(300),
-  postalCode: z.string().regex(/^\d{5}$/, 'postalCode must be 5 digits'),
-  city: z.string().trim().min(1).max(100),
-  latitude: z.number().min(-90).max(90).nullish(),
-  longitude: z.number().min(-180).max(180).nullish(),
-})
-
-const createBodySchema = z.object({
-  tradeId: z.string().min(1),
-  title: z.string().trim().min(3).max(120),
-  description: z.string().trim().min(10).max(2000),
-  urgency: urgencySchema.default('normal'),
-  address: addressSchema,
-})
-
-const updateBodySchema = z
-  .object({
-    title: z.string().trim().min(3).max(120),
-    description: z.string().trim().min(10).max(2000),
-    urgency: urgencySchema,
-    address: addressSchema,
-  })
-  .partial()
-  .refine((body) => Object.keys(body).length > 0, 'At least one field is required')
-
-const submitBodySchema = z.object({
-  artisanIds: z.array(z.string().min(1)).min(1).max(5),
-})
-
-const interventionSchema = z.object({
-  id: z.string(),
-  tradeId: z.string(),
-  title: z.string(),
-  description: z.string(),
-  urgency: urgencySchema,
-  address: z.object({
-    street: z.string(),
-    postalCode: z.string(),
-    city: z.string(),
-    latitude: z.number().nullable(),
-    longitude: z.number().nullable(),
-  }),
-  status: statusSchema,
-  createdAt: z.string().datetime(),
-  updatedAt: z.string().datetime(),
-})
-
-const submissionSchema = z.object({
-  id: z.string(),
-  interventionId: z.string(),
-  artisanId: z.string(),
-  status: z.enum(['pending', 'quoted', 'declined']),
-  createdAt: z.string().datetime(),
-})
-
-const errorSchema = z.object({ message: z.string() })
-const idParamSchema = z.object({
-  id: z.string().openapi({ param: { name: 'id', in: 'path' } }),
-})
-
-const listQuerySchema = z.object({
-  status: statusSchema.optional(),
-  page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(20),
-})
-
-type InterventionRow = typeof intervention.$inferSelect
-
-const toCoordinate = (value: string | null) => (value === null ? null : Number(value))
-const toNumeric = (value: number | null | undefined) => (value == null ? null : value.toFixed(7))
-
-const serialize = (row: InterventionRow): z.infer<typeof interventionSchema> => ({
-  id: row.id,
-  tradeId: row.tradeId,
-  title: row.title,
-  description: row.description,
-  urgency: row.urgency,
-  address: {
-    street: row.street,
-    postalCode: row.postalCode,
-    city: row.city,
-    latitude: toCoordinate(row.latitude),
-    longitude: toCoordinate(row.longitude),
-  },
-  status: row.status,
-  createdAt: row.createdAt.toISOString(),
-  updatedAt: row.updatedAt.toISOString(),
-})
+import {
+  artisanOptionSchema,
+  createBodySchema,
+  errorSchema,
+  idParamSchema,
+  interventionListSchema,
+  interventionSchema,
+  listQuerySchema,
+  submissionSchema,
+  submitBodySchema,
+  updateBodySchema,
+} from './interventions.schemas.ts'
+import * as service from './interventions.service.ts'
 
 const jsonBody = <T extends z.ZodType>(schema: T) => ({
   required: true,
@@ -138,23 +48,10 @@ const listRouteDef = createRoute({
   description: 'Customers get their own requests. Artisans get the requests submitted to them.',
   request: { query: listQuerySchema },
   responses: {
-    200: jsonResponse(
-      'A page of interventions',
-      z.object({
-        data: z.array(interventionSchema),
-        meta: z.object({ page: z.number(), pageSize: z.number(), total: z.number() }),
-      }),
-    ),
+    200: jsonResponse('A page of interventions', interventionListSchema),
     401: { description: 'Not signed in' },
     403: { description: 'Role not allowed' },
   },
-})
-
-const artisanOptionSchema = z.object({
-  id: z.string(),
-  companyName: z.string(),
-  city: z.string(),
-  description: z.string().nullable(),
 })
 
 const artisansRouteDef = createRoute({
@@ -254,229 +151,75 @@ const requireCustomer = (session: Env['Variables']['session']) => {
   return user
 }
 
-// Loads an intervention the caller owns, answering 404 / 403 otherwise.
-const loadOwned = async (id: string, customerId: string) => {
-  const [row] = await db.select().from(intervention).where(eq(intervention.id, id))
-  if (!row) return { error: 404 as const }
-  if (row.customerId !== customerId) return { error: 403 as const }
-  return { row }
+// Customers and artisans can read requests; anyone else is turned away.
+const requireParticipant = (session: Env['Variables']['session']): service.Caller => {
+  const user = currentUser(session)
+  if (user.role !== 'customer' && user.role !== 'worker') throw new HTTPException(403)
+  return { id: user.id, role: user.role }
 }
 
 interventionsRouter.openapi(createRouteDef, async (c) => {
   const user = requireCustomer(c.get('session'))
   const body = c.req.valid('json')
 
-  const [existingTrade] = await db
-    .select({ id: trade.id })
-    .from(trade)
-    .where(eq(trade.id, body.tradeId))
-  if (!existingTrade) return c.json({ message: 'Trade not found' }, 404)
+  if (!(await service.tradeExists(body.tradeId))) return c.json({ message: 'Trade not found' }, 404)
 
-  const [row] = await db
-    .insert(intervention)
-    .values({
-      id: crypto.randomUUID(),
-      customerId: user.id,
-      tradeId: body.tradeId,
-      title: body.title,
-      description: body.description,
-      urgency: body.urgency,
-      street: body.address.street,
-      postalCode: body.address.postalCode,
-      city: body.address.city,
-      latitude: toNumeric(body.address.latitude),
-      longitude: toNumeric(body.address.longitude),
-    })
-    .returning()
-  if (!row) throw new Error('Intervention insert returned no row')
-
-  c.header('Location', `/api/interventions/${row.id}`)
-  return c.json(serialize(row), 201)
+  const created = await service.createDraft(user.id, body)
+  c.header('Location', `/api/interventions/${created.id}`)
+  return c.json(created, 201)
 })
 
 interventionsRouter.openapi(listRouteDef, async (c) => {
-  const user = currentUser(c.get('session'))
-  const { status, page, pageSize } = c.req.valid('query')
-
-  if (user.role !== 'customer' && user.role !== 'worker') throw new HTTPException(403)
-
-  let scope
-  if (user.role === 'customer') {
-    scope = eq(intervention.customerId, user.id)
-  } else {
-    const [profile] = await db
-      .select({ id: workerProfile.id })
-      .from(workerProfile)
-      .where(eq(workerProfile.userId, user.id))
-    const submitted = profile
-      ? db
-          .select({ id: interventionSubmission.interventionId })
-          .from(interventionSubmission)
-          .where(eq(interventionSubmission.workerId, profile.id))
-      : null
-    // A worker without a profile has no submission: an always-empty scope.
-    scope = submitted ? inArray(intervention.id, submitted) : eq(intervention.id, '')
-  }
-  const where = status ? and(scope, eq(intervention.status, status)) : scope
-
-  const [rows, [total]] = await Promise.all([
-    db
-      .select()
-      .from(intervention)
-      .where(where)
-      .orderBy(desc(intervention.createdAt))
-      .limit(pageSize)
-      .offset((page - 1) * pageSize),
-    db.select({ value: count() }).from(intervention).where(where),
-  ])
-
-  return c.json(
-    { data: rows.map(serialize), meta: { page, pageSize, total: total?.value ?? 0 } },
-    200,
-  )
+  const caller = requireParticipant(c.get('session'))
+  return c.json(await service.listFor(caller, c.req.valid('query')), 200)
 })
 
 // Declared before `/{id}` so that "artisans" is not read as an intervention id.
 interventionsRouter.openapi(artisansRouteDef, async (c) => {
   requireCustomer(c.get('session'))
-
-  const rows = await db
-    .select({
-      id: workerProfile.id,
-      companyName: workerProfile.companyName,
-      city: workerProfile.city,
-      description: workerProfile.description,
-    })
-    .from(workerProfile)
-    .where(and(eq(workerProfile.validationStatus, 'approved'), completeProfile))
-    .orderBy(asc(workerProfile.companyName))
-
-  return c.json(
-    {
-      data: rows.map((row) => ({
-        ...row,
-        companyName: row.companyName ?? '',
-        city: row.city ?? '',
-      })),
-    },
-    200,
-  )
+  return c.json({ data: await service.listEligibleArtisans() }, 200)
 })
 
 interventionsRouter.openapi(getRouteDef, async (c) => {
-  const user = currentUser(c.get('session'))
-  const { id } = c.req.valid('param')
+  const caller = requireParticipant(c.get('session'))
+  const result = await service.findVisible(caller, c.req.valid('param').id)
 
-  const [row] = await db.select().from(intervention).where(eq(intervention.id, id))
-  if (!row) return c.json({ message: 'Intervention not found' }, 404)
-
-  if (user.role === 'customer' && row.customerId === user.id) return c.json(serialize(row), 200)
-
-  if (user.role === 'worker') {
-    const [submission] = await db
-      .select({ id: interventionSubmission.id })
-      .from(interventionSubmission)
-      .innerJoin(workerProfile, eq(workerProfile.id, interventionSubmission.workerId))
-      .where(and(eq(interventionSubmission.interventionId, id), eq(workerProfile.userId, user.id)))
-    if (submission) return c.json(serialize(row), 200)
-  }
-
+  if (result.ok) return c.json(result.value, 200)
+  if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
   throw new HTTPException(403)
 })
 
 interventionsRouter.openapi(updateRouteDef, async (c) => {
   const user = requireCustomer(c.get('session'))
-  const { id } = c.req.valid('param')
-  const body = c.req.valid('json')
+  const result = await service.updateDraft(user.id, c.req.valid('param').id, c.req.valid('json'))
 
-  const owned = await loadOwned(id, user.id)
-  if (owned.error === 404) return c.json({ message: 'Intervention not found' }, 404)
-  if (owned.error === 403) throw new HTTPException(403)
-
-  const [row] = await db
-    .update(intervention)
-    .set({
-      title: body.title,
-      description: body.description,
-      urgency: body.urgency,
-      ...(body.address && {
-        street: body.address.street,
-        postalCode: body.address.postalCode,
-        city: body.address.city,
-        latitude: toNumeric(body.address.latitude),
-        longitude: toNumeric(body.address.longitude),
-      }),
-    })
-    .where(and(eq(intervention.id, id), eq(intervention.status, 'draft')))
-    .returning()
-  if (!row) return c.json({ message: 'Only a draft can be updated' }, 409)
-
-  return c.json(serialize(row), 200)
+  if (result.ok) return c.json(result.value, 200)
+  if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
+  if (result.error === 'not_draft') return c.json({ message: 'Only a draft can be updated' }, 409)
+  throw new HTTPException(403)
 })
 
 interventionsRouter.openapi(deleteRouteDef, async (c) => {
   const user = requireCustomer(c.get('session'))
-  const { id } = c.req.valid('param')
+  const result = await service.deleteDraft(user.id, c.req.valid('param').id)
 
-  const owned = await loadOwned(id, user.id)
-  if (owned.error === 404) return c.json({ message: 'Intervention not found' }, 404)
-  if (owned.error === 403) throw new HTTPException(403)
-
-  const deleted = await db
-    .delete(intervention)
-    .where(and(eq(intervention.id, id), eq(intervention.status, 'draft')))
-    .returning({ id: intervention.id })
-  if (deleted.length === 0) return c.json({ message: 'Only a draft can be deleted' }, 409)
-
-  return c.body(null, 204)
+  if (result.ok) return c.body(null, 204)
+  if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
+  if (result.error === 'not_draft') return c.json({ message: 'Only a draft can be deleted' }, 409)
+  throw new HTTPException(403)
 })
 
 interventionsRouter.openapi(submitRouteDef, async (c) => {
   const user = requireCustomer(c.get('session'))
   const { id } = c.req.valid('param')
-  const { artisanIds: rawIds } = c.req.valid('json')
-  const artisanIds = [...new Set(rawIds)]
+  const result = await service.submitDraft(user.id, id, c.req.valid('json').artisanIds)
 
-  const owned = await loadOwned(id, user.id)
-  if (owned.error === 404) return c.json({ message: 'Intervention not found' }, 404)
-  if (owned.error === 403) throw new HTTPException(403)
-
-  const artisans = await db
-    .select({ id: workerProfile.id })
-    .from(workerProfile)
-    .where(
-      and(inArray(workerProfile.id, artisanIds), eq(workerProfile.validationStatus, 'approved')),
-    )
-  if (artisans.length !== artisanIds.length) return c.json({ message: 'Artisan not found' }, 404)
-
-  const submissions = await db.transaction(async (tx) => {
-    const moved = await tx
-      .update(intervention)
-      .set({ status: 'submitted' })
-      .where(and(eq(intervention.id, id), eq(intervention.status, 'draft')))
-      .returning({ id: intervention.id })
-    if (moved.length === 0) return null
-
-    return tx
-      .insert(interventionSubmission)
-      .values(
-        artisanIds.map((workerId) => ({ id: crypto.randomUUID(), interventionId: id, workerId })),
-      )
-      .returning()
-  })
-  if (!submissions) return c.json({ message: 'Only a draft can be submitted' }, 409)
-
-  c.header('Location', `/api/interventions/${id}`)
-  return c.json(
-    {
-      data: submissions.map((s) => ({
-        id: s.id,
-        interventionId: s.interventionId,
-        artisanId: s.workerId,
-        status: s.status,
-        createdAt: s.createdAt.toISOString(),
-      })),
-    },
-    201,
-  )
+  if (result.ok) {
+    c.header('Location', `/api/interventions/${id}`)
+    return c.json({ data: result.value }, 201)
+  }
+  if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
+  if (result.error === 'artisan_not_found') return c.json({ message: 'Artisan not found' }, 404)
+  if (result.error === 'not_draft') return c.json({ message: 'Only a draft can be submitted' }, 409)
+  throw new HTTPException(403)
 })
