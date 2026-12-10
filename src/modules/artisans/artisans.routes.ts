@@ -239,3 +239,104 @@ artisansRouter.openapi(getRouteDef, async (c) => {
   if (!row) return c.json({ message: 'Artisan profile not found' }, 404)
   return c.json(serialize(row), 200)
 })
+
+const updateArtisanBodySchema = z
+  .strictObject({
+    ...createArtisanBodySchema.shape,
+    country: z.string().trim().min(1).max(100),
+    serviceRadiusKm: z.number().int().min(1).max(100),
+  })
+  .partial()
+  .superRefine((body, ctx) => {
+    if (Object.keys(body).length === 0) {
+      ctx.addIssue({ code: 'custom', message: 'At least one field is required' })
+      return
+    }
+
+    const { departureLatitude: latitude, departureLongitude: longitude } = body
+    if (
+      (latitude === undefined) === (longitude === undefined) &&
+      (latitude == null) === (longitude == null)
+    ) {
+      return
+    }
+
+    ctx.addIssue({
+      code: 'custom',
+      message: 'departureLatitude and departureLongitude must be set together',
+      path: [latitude == null ? 'departureLatitude' : 'departureLongitude'],
+    })
+  })
+
+const updateRouteDef = createRoute({
+  method: 'patch',
+  path: '/me',
+  tags: ['Artisans'],
+  summary: 'Update my artisan profile',
+  description:
+    'Partially updates the signed-in worker profile once it has been finalized with `POST /api/artisans`. Only the fields sent are changed; companyName, siret, phone, address, postalCode, city, country, the departure address, serviceRadiusKm and the coordinates cannot be blanked, and description can be cleared with null. The validation status and reason never change here: an approved or rejected profile keeps its status, and an admin remains the only one who can change it.',
+  request: {
+    body: {
+      required: true,
+      content: {
+        'application/json': { schema: updateArtisanBodySchema },
+      },
+    },
+  },
+  responses: {
+    200: {
+      description: 'Updated artisan profile',
+      content: { 'application/json': { schema: artisanSchema } },
+    },
+    400: {
+      description:
+        'Invalid body (for example a SIRET that is not 14 digits, an empty body or an unknown field)',
+    },
+    401: { description: 'Not signed in' },
+    403: { description: 'Only workers can update an artisan profile' },
+    404: {
+      description: 'The worker has no artisan profile',
+      content: { 'application/json': { schema: errorSchema } },
+    },
+    409: {
+      description: 'The profile is not finalized yet, or the SIRET is already used',
+      content: { 'application/json': { schema: errorSchema } },
+    },
+  },
+})
+
+artisansRouter.openapi(updateRouteDef, async (c) => {
+  const session = c.get('session')
+  if (!session) throw new HTTPException(401)
+
+  const { description, departureLatitude, departureLongitude, ...fields } = c.req.valid('json')
+  const userId = session.user.id
+
+  try {
+    const [updated] = await db
+      .update(workerProfile)
+      .set({
+        ...fields,
+        ...(description !== undefined && { description: blankToNull(description) }),
+        ...(departureLatitude !== undefined && {
+          departureLatitude: toNumeric(departureLatitude),
+          departureLongitude: toNumeric(departureLongitude),
+        }),
+      })
+      .where(and(eq(workerProfile.userId, userId), completeProfile))
+      .returning()
+    if (updated) return c.json(serialize(updated), 200)
+
+    const [existing] = await db
+      .select({ id: workerProfile.id })
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, userId))
+    if (!existing) return c.json({ message: 'Artisan profile not found' }, 404)
+    return c.json({ message: 'Artisan profile is incomplete' }, 409)
+  } catch (error) {
+    if (uniqueConstraint(error) === 'worker_profile_siret_unique') {
+      return c.json({ message: 'SIRET already used' }, 409)
+    }
+    throw error
+  }
+})
