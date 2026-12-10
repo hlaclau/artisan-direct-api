@@ -343,37 +343,35 @@ describe('GET /api/artisans/me', () => {
     expect(await res.json()).toEqual({ message: 'Artisan profile not found' })
   })
 
-  it('returns the pending profile of a freshly signed-up worker', async () => {
+  it('returns 404 while the initial profile is still incomplete', async () => {
     const worker = await createSessionCookie('worker')
 
     const res = await getMe(worker.cookie)
 
-    expect(res.status).toBe(200)
-    expect(await res.json()).toMatchObject({
-      userId: worker.userId,
-      validationStatus: 'pending',
-      validationReason: null,
-    })
+    expect(res.status).toBe(404)
   })
 
-  it('serializes a finalized profile like the create route', async () => {
+  it('returns the pending profile like the create route serialized it', async () => {
     const worker = await createSessionCookie('worker')
-    const body = payload()
-    const created = (await (await postArtisan(worker.cookie, body)).json()) as Artisan
+    const created = (await (await postArtisan(worker.cookie, payload())).json()) as Artisan
 
     const res = await getMe(worker.cookie)
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual(created)
     expect(created).toMatchObject({
+      userId: worker.userId,
       departureLatitude: 45.767,
       departureLongitude: 4.836,
       serviceRadiusKm: 30,
+      validationStatus: 'pending',
+      validationReason: null,
     })
   })
 
   it('returns an approved profile', async () => {
     const worker = await createSessionCookie('worker')
+    await postArtisan(worker.cookie, payload())
     await db
       .update(workerProfile)
       .set({ validationStatus: 'approved' })
@@ -387,6 +385,7 @@ describe('GET /api/artisans/me', () => {
 
   it('returns the rejection reason of a rejected profile', async () => {
     const worker = await createSessionCookie('worker')
+    await postArtisan(worker.cookie, payload())
     await db
       .update(workerProfile)
       .set({ validationStatus: 'rejected', validationReason: 'SIRET not found' })
@@ -406,6 +405,7 @@ describe('GET /api/artisans/me', () => {
       createSessionCookie('worker'),
       createSessionCookie('worker'),
     ])
+    await Promise.all([postArtisan(first.cookie, payload()), postArtisan(second.cookie, payload())])
     await db
       .update(workerProfile)
       .set({ validationStatus: 'rejected', validationReason: 'first only' })
