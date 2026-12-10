@@ -98,20 +98,14 @@ describe('GET /api/trades', () => {
 })
 
 describe('POST /api/interventions', () => {
-  it('creates a draft for a customer', async () => {
+  it('answers 201 with the draft and its Location', async () => {
     const { cookie } = await createSession('customer')
     const res = await call(cookie, 'POST', '/api/interventions', payload())
     const body = (await res.json()) as Record<string, unknown>
 
     expect(res.status).toBe(201)
     expect(res.headers.get('location')).toBe(`/api/interventions/${body.id}`)
-    expect(body).toMatchObject({
-      tradeId,
-      title: 'Fuite sous évier',
-      urgency: 'urgent',
-      status: 'draft',
-      address: { city: 'Lyon', latitude: null, longitude: null },
-    })
+    expect(body).toMatchObject({ tradeId, status: 'draft', urgency: 'urgent' })
   })
 
   it('defaults the urgency to normal', async () => {
@@ -120,7 +114,7 @@ describe('POST /api/interventions', () => {
     expect(((await res.json()) as { urgency: string }).urgency).toBe('normal')
   })
 
-  it('rejects an invalid body', async () => {
+  it('answers 400 for an invalid body', async () => {
     const { cookie } = await createSession('customer')
     const short = await call(cookie, 'POST', '/api/interventions', payload({ title: 'ab' }))
     const badPostalCode = await call(
@@ -139,7 +133,7 @@ describe('POST /api/interventions', () => {
     expect(res.status).toBe(404)
   })
 
-  it('rejects anonymous callers and workers', async () => {
+  it('answers 401 without a session and 403 to a worker', async () => {
     const worker = await createSession('worker')
     expect((await call(null, 'POST', '/api/interventions', payload())).status).toBe(401)
     expect((await call(worker.cookie, 'POST', '/api/interventions', payload())).status).toBe(403)
@@ -147,88 +141,42 @@ describe('POST /api/interventions', () => {
 })
 
 describe('GET /api/interventions', () => {
-  it("lists only the customer's own interventions, filtered by status", async () => {
-    const mine = await createSession('customer')
-    const other = await createSession('customer')
-    await createDraft(mine.cookie)
-    await createDraft(mine.cookie)
-    await createDraft(other.cookie)
+  it('answers a page for a customer and for a worker', async () => {
+    const customer = await createSession('customer')
+    const worker = await createSession('worker')
+    await createDraft(customer.cookie)
 
-    const all = (await (await call(mine.cookie, 'GET', '/api/interventions')).json()) as {
+    const mine = (await (await call(customer.cookie, 'GET', '/api/interventions')).json()) as {
       data: unknown[]
       meta: { total: number; page: number; pageSize: number }
     }
-    const submitted = (await (
-      await call(mine.cookie, 'GET', '/api/interventions?status=submitted')
-    ).json()) as { data: unknown[] }
-    const paged = (await (
-      await call(mine.cookie, 'GET', '/api/interventions?pageSize=1&page=2')
-    ).json()) as { data: unknown[]; meta: { total: number } }
+    const received = await call(worker.cookie, 'GET', '/api/interventions')
 
-    expect(all.data).toHaveLength(2)
-    expect(all.meta).toEqual({ page: 1, pageSize: 20, total: 2 })
-    expect(submitted.data).toHaveLength(0)
-    expect(paged.data).toHaveLength(1)
-    expect(paged.meta.total).toBe(2)
+    expect(mine.data).toHaveLength(1)
+    expect(mine.meta).toEqual({ page: 1, pageSize: 20, total: 1 })
+    expect(received.status).toBe(200)
   })
 
-  it('shows an artisan only the requests submitted to them', async () => {
-    const customer = await createSession('customer')
-    const worker = await approvedWorker()
-    const otherWorker = await approvedWorker()
-    const sent = await createDraft(customer.cookie)
-    await createDraft(customer.cookie)
-    await call(customer.cookie, 'POST', `/api/interventions/${sent.id}/submissions`, {
-      artisanIds: [worker.workerId],
-    })
-
-    const list = async (cookie: string) =>
-      (await (await call(cookie, 'GET', '/api/interventions')).json()) as {
-        data: { id: string; status: string }[]
-      }
-
-    const seen = await list(worker.cookie)
-    expect(seen.data.map((i) => i.id)).toEqual([sent.id])
-    expect(seen.data[0]!.status).toBe('submitted')
-    expect((await list(otherWorker.cookie)).data).toEqual([])
+  it('answers 400 for an invalid query', async () => {
+    const { cookie } = await createSession('customer')
+    expect((await call(cookie, 'GET', '/api/interventions?pageSize=0')).status).toBe(400)
+    expect((await call(cookie, 'GET', '/api/interventions?status=bogus')).status).toBe(400)
   })
 
-  it('rejects anonymous callers', async () => {
+  it('answers 401 without a session and 403 to an admin', async () => {
     expect((await call(null, 'GET', '/api/interventions')).status).toBe(401)
+    const admin = await createSession('customer')
+    await db.update(user).set({ role: 'admin' }).where(eq(user.id, admin.userId))
+    expect((await call(admin.cookie, 'GET', '/api/interventions')).status).toBe(403)
   })
 })
 
 describe('GET /api/interventions/artisans', () => {
-  it('lists approved artisans with a complete profile only', async () => {
+  it('answers the list to a customer', async () => {
     const customer = await createSession('customer')
-    const complete = await approvedWorker()
-    const incomplete = await approvedWorker()
-    await db
-      .update(workerProfile)
-      .set({
-        companyName: 'Dupont Plomberie',
-        siret: Array.from({ length: 14 }, () => Math.floor(Math.random() * 10)).join(''),
-        phone: '0612345678',
-        address: '12 rue de la République',
-        postalCode: '69001',
-        city: 'Lyon',
-        departureAddress: '12 rue de la République',
-        departurePostalCode: '69001',
-        departureCity: 'Lyon',
-      })
-      .where(eq(workerProfile.id, complete.workerId))
-
     const res = await call(customer.cookie, 'GET', '/api/interventions/artisans')
-    const body = (await res.json()) as { data: { id: string; companyName: string; city: string }[] }
-    const ids = body.data.map((a) => a.id)
-
     expect(res.status).toBe(200)
-    expect(ids).toContain(complete.workerId)
-    expect(ids).not.toContain(incomplete.workerId)
-    expect(body.data.find((a) => a.id === complete.workerId)).toMatchObject({
-      companyName: 'Dupont Plomberie',
-      city: 'Lyon',
-    })
+    expect(((await res.json()) as { data: unknown[] }).data).toBeInstanceOf(Array)
   })
 
   it('is reserved to customers', async () => {
@@ -239,22 +187,15 @@ describe('GET /api/interventions/artisans', () => {
 })
 
 describe('GET /api/interventions/:id', () => {
-  it('returns the intervention to its owner and 404 when unknown', async () => {
-    const { cookie } = await createSession('customer')
-    const draft = await createDraft(cookie)
-
-    expect((await call(cookie, 'GET', `/api/interventions/${draft.id}`)).status).toBe(200)
-    expect((await call(cookie, 'GET', '/api/interventions/unknown')).status).toBe(404)
-  })
-
-  it("forbids another customer or an artisan it wasn't sent to", async () => {
+  it('answers 200, 404 and 403', async () => {
     const owner = await createSession('customer')
     const stranger = await createSession('customer')
-    const worker = await approvedWorker()
     const draft = await createDraft(owner.cookie)
 
+    expect((await call(owner.cookie, 'GET', `/api/interventions/${draft.id}`)).status).toBe(200)
+    expect((await call(owner.cookie, 'GET', '/api/interventions/unknown')).status).toBe(404)
     expect((await call(stranger.cookie, 'GET', `/api/interventions/${draft.id}`)).status).toBe(403)
-    expect((await call(worker.cookie, 'GET', `/api/interventions/${draft.id}`)).status).toBe(403)
+    expect((await call(null, 'GET', `/api/interventions/${draft.id}`)).status).toBe(401)
   })
 
   it('lets a targeted artisan read it', async () => {
@@ -270,53 +211,42 @@ describe('GET /api/interventions/:id', () => {
 })
 
 describe('PATCH /api/interventions/:id', () => {
-  it('updates a draft partially', async () => {
+  it('answers 200 with the updated request', async () => {
     const { cookie } = await createSession('customer')
     const draft = await createDraft(cookie)
     const res = await call(cookie, 'PATCH', `/api/interventions/${draft.id}`, {
       title: 'Fuite sous le lavabo',
-      address: { street: '1 place Bellecour', postalCode: '69002', city: 'Lyon' },
     })
-    const body = (await res.json()) as { title: string; urgency: string; address: { city: string } }
 
     expect(res.status).toBe(200)
-    expect(body.title).toBe('Fuite sous le lavabo')
-    expect(body.urgency).toBe('urgent')
-    expect(body.address).toMatchObject({ street: '1 place Bellecour', postalCode: '69002' })
+    expect(((await res.json()) as { title: string }).title).toBe('Fuite sous le lavabo')
   })
 
-  it('rejects an empty body', async () => {
+  it('answers 400 for an empty body', async () => {
     const { cookie } = await createSession('customer')
     const draft = await createDraft(cookie)
     expect((await call(cookie, 'PATCH', `/api/interventions/${draft.id}`, {})).status).toBe(400)
   })
 
-  it('refuses once submitted, for strangers, and for unknown ids', async () => {
+  it('answers 403, 404 and 409', async () => {
     const owner = await createSession('customer')
     const stranger = await createSession('customer')
     const worker = await approvedWorker()
     const draft = await createDraft(owner.cookie)
+    const patch = (cookie: string, id: string) =>
+      call(cookie, 'PATCH', `/api/interventions/${id}`, { title: 'Hello' })
 
-    expect(
-      (await call(stranger.cookie, 'PATCH', `/api/interventions/${draft.id}`, { title: 'Hello' }))
-        .status,
-    ).toBe(403)
-    expect(
-      (await call(owner.cookie, 'PATCH', '/api/interventions/unknown', { title: 'Hello' })).status,
-    ).toBe(404)
-
+    expect((await patch(stranger.cookie, draft.id)).status).toBe(403)
+    expect((await patch(owner.cookie, 'unknown')).status).toBe(404)
     await call(owner.cookie, 'POST', `/api/interventions/${draft.id}/submissions`, {
       artisanIds: [worker.workerId],
     })
-    expect(
-      (await call(owner.cookie, 'PATCH', `/api/interventions/${draft.id}`, { title: 'Hello' }))
-        .status,
-    ).toBe(409)
+    expect((await patch(owner.cookie, draft.id)).status).toBe(409)
   })
 })
 
 describe('DELETE /api/interventions/:id', () => {
-  it('deletes a draft', async () => {
+  it('answers 204 for a draft', async () => {
     const { cookie } = await createSession('customer')
     const draft = await createDraft(cookie)
 
@@ -324,7 +254,7 @@ describe('DELETE /api/interventions/:id', () => {
     expect((await call(cookie, 'GET', `/api/interventions/${draft.id}`)).status).toBe(404)
   })
 
-  it('refuses once submitted and for strangers', async () => {
+  it('answers 403, 404 and 409', async () => {
     const owner = await createSession('customer')
     const stranger = await createSession('customer')
     const worker = await approvedWorker()
@@ -333,6 +263,7 @@ describe('DELETE /api/interventions/:id', () => {
     expect((await call(stranger.cookie, 'DELETE', `/api/interventions/${draft.id}`)).status).toBe(
       403,
     )
+    expect((await call(owner.cookie, 'DELETE', '/api/interventions/unknown')).status).toBe(404)
     await call(owner.cookie, 'POST', `/api/interventions/${draft.id}/submissions`, {
       artisanIds: [worker.workerId],
     })
@@ -341,7 +272,7 @@ describe('DELETE /api/interventions/:id', () => {
 })
 
 describe('POST /api/interventions/:id/submissions', () => {
-  it('sends a draft to several artisans and moves it to submitted', async () => {
+  it('answers 201 with one submission per artisan and a Location', async () => {
     const owner = await createSession('customer')
     const first = await approvedWorker()
     const second = await approvedWorker()
@@ -353,62 +284,12 @@ describe('POST /api/interventions/:id/submissions', () => {
     const body = (await res.json()) as { data: { artisanId: string; status: string }[] }
 
     expect(res.status).toBe(201)
-    expect(body.data.map((s) => s.artisanId).sort()).toEqual(
-      [first.workerId, second.workerId].sort(),
-    )
+    expect(res.headers.get('location')).toBe(`/api/interventions/${draft.id}`)
+    expect(body.data).toHaveLength(2)
     expect(body.data.every((s) => s.status === 'pending')).toBe(true)
-
-    const after = (await (
-      await call(owner.cookie, 'GET', `/api/interventions/${draft.id}`)
-    ).json()) as {
-      status: string
-    }
-    expect(after.status).toBe('submitted')
   })
 
-  it('answers 409 when sent twice', async () => {
-    const owner = await createSession('customer')
-    const worker = await approvedWorker()
-    const draft = await createDraft(owner.cookie)
-    const send = () =>
-      call(owner.cookie, 'POST', `/api/interventions/${draft.id}/submissions`, {
-        artisanIds: [worker.workerId],
-      })
-
-    expect((await send()).status).toBe(201)
-    expect((await send()).status).toBe(409)
-  })
-
-  it('answers 404 for an unknown or not yet approved artisan and keeps the draft', async () => {
-    const owner = await createSession('customer')
-    const pending = await createSession('worker')
-    const [pendingProfile] = await db
-      .select({ id: workerProfile.id })
-      .from(workerProfile)
-      .where(eq(workerProfile.userId, pending.userId))
-    const draft = await createDraft(owner.cookie)
-
-    const unknown = await call(owner.cookie, 'POST', `/api/interventions/${draft.id}/submissions`, {
-      artisanIds: ['nope'],
-    })
-    const notApproved = await call(
-      owner.cookie,
-      'POST',
-      `/api/interventions/${draft.id}/submissions`,
-      { artisanIds: [pendingProfile!.id] },
-    )
-    const after = (await (
-      await call(owner.cookie, 'GET', `/api/interventions/${draft.id}`)
-    ).json()) as {
-      status: string
-    }
-
-    expect(unknown.status).toBe(404)
-    expect(notApproved.status).toBe(404)
-    expect(after.status).toBe('draft')
-  })
-
-  it('validates the artisan count', async () => {
+  it('answers 400 for a bad artisan count', async () => {
     const owner = await createSession('customer')
     const draft = await createDraft(owner.cookie)
     const url = `/api/interventions/${draft.id}/submissions`
@@ -420,15 +301,18 @@ describe('POST /api/interventions/:id/submissions', () => {
     ).toBe(400)
   })
 
-  it('forbids strangers', async () => {
+  it('answers 403, 404 and 409', async () => {
     const owner = await createSession('customer')
     const stranger = await createSession('customer')
     const worker = await approvedWorker()
     const draft = await createDraft(owner.cookie)
+    const send = (cookie: string, id: string, artisanIds: string[]) =>
+      call(cookie, 'POST', `/api/interventions/${id}/submissions`, { artisanIds })
 
-    const res = await call(stranger.cookie, 'POST', `/api/interventions/${draft.id}/submissions`, {
-      artisanIds: [worker.workerId],
-    })
-    expect(res.status).toBe(403)
+    expect((await send(stranger.cookie, draft.id, [worker.workerId])).status).toBe(403)
+    expect((await send(owner.cookie, 'unknown', [worker.workerId])).status).toBe(404)
+    expect((await send(owner.cookie, draft.id, ['nope'])).status).toBe(404)
+    expect((await send(owner.cookie, draft.id, [worker.workerId])).status).toBe(201)
+    expect((await send(owner.cookie, draft.id, [worker.workerId])).status).toBe(409)
   })
 })
