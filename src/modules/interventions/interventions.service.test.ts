@@ -225,12 +225,14 @@ describe('findVisible', () => {
   })
 })
 
-describe('updateDraft', () => {
+describe('updateRequest', () => {
   it('changes only the given fields', async () => {
     const owner = await customer()
     const draft = await service.createDraft(owner.id, body({ urgency: 'urgent' }))
 
-    const result = await service.updateDraft(owner.id, draft.id, { title: 'Fuite sous le lavabo' })
+    const result = await service.updateRequest(owner.id, draft.id, {
+      title: 'Fuite sous le lavabo',
+    })
 
     expect(result).toMatchObject({
       ok: true,
@@ -242,7 +244,7 @@ describe('updateDraft', () => {
     const owner = await customer()
     const draft = await service.createDraft(owner.id, body())
 
-    const result = await service.updateDraft(owner.id, draft.id, {
+    const result = await service.updateRequest(owner.id, draft.id, {
       address: {
         street: '1 place Bellecour',
         postalCode: '69002',
@@ -258,16 +260,28 @@ describe('updateDraft', () => {
     })
   })
 
-  it('refuses a request that is no longer a draft', async () => {
+  it('still allows editing a submitted request', async () => {
     const owner = await customer()
     const target = await worker()
     const draft = await service.createDraft(owner.id, body())
     await service.submitDraft(owner.id, draft.id, [target.workerId])
 
-    expect(await service.updateDraft(owner.id, draft.id, { title: 'Nouveau titre' })).toEqual({
-      ok: false,
-      error: 'not_draft',
-    })
+    expect(
+      await service.updateRequest(owner.id, draft.id, { title: 'Nouveau titre' }),
+    ).toMatchObject({ ok: true, value: { title: 'Nouveau titre', status: 'submitted' } })
+  })
+
+  it('refuses an accepted or cancelled request', async () => {
+    const owner = await customer()
+    const draft = await service.createDraft(owner.id, body())
+
+    for (const status of ['accepted', 'cancelled'] as const) {
+      await db.update(intervention).set({ status }).where(eq(intervention.id, draft.id))
+      expect(await service.updateRequest(owner.id, draft.id, { title: 'Nouveau titre' })).toEqual({
+        ok: false,
+        error: 'not_editable',
+      })
+    }
   })
 
   it("refuses someone else's request and an unknown one", async () => {
@@ -275,11 +289,11 @@ describe('updateDraft', () => {
     const stranger = await customer()
     const draft = await service.createDraft(owner.id, body())
 
-    expect(await service.updateDraft(stranger.id, draft.id, { title: 'Hello' })).toEqual({
+    expect(await service.updateRequest(stranger.id, draft.id, { title: 'Hello' })).toEqual({
       ok: false,
       error: 'forbidden',
     })
-    expect(await service.updateDraft(owner.id, 'nope', { title: 'Hello' })).toEqual({
+    expect(await service.updateRequest(owner.id, 'nope', { title: 'Hello' })).toEqual({
       ok: false,
       error: 'not_found',
     })
@@ -413,5 +427,100 @@ describe('listEligibleArtisans', () => {
 
     expect(listed.map((a) => a.id)).toEqual([alpha.workerId, zed.workerId])
     expect(listed[0]).toMatchObject({ companyName: 'Alpha Plomberie', city: 'Lyon' })
+  })
+})
+
+const submitted = async () => {
+  const owner = await customer()
+  const target = await worker()
+  const request = await service.createDraft(owner.id, body())
+  await service.submitDraft(owner.id, request.id, [target.workerId])
+  return { owner, target, request }
+}
+
+describe('cancel', () => {
+  it('cancels a draft, a submitted and a quoted request', async () => {
+    const owner = await customer()
+    const draft = await service.createDraft(owner.id, body())
+    expect(await service.cancel(owner.id, draft.id)).toMatchObject({
+      ok: true,
+      value: { status: 'cancelled' },
+    })
+
+    const { owner: o2, request } = await submitted()
+    expect(await service.cancel(o2.id, request.id)).toMatchObject({ ok: true })
+
+    const { owner: o3, request: quoted } = await submitted()
+    await db.update(intervention).set({ status: 'quoted' }).where(eq(intervention.id, quoted.id))
+    expect(await service.cancel(o3.id, quoted.id)).toMatchObject({ ok: true })
+  })
+
+  it('rejects illegal transitions', async () => {
+    const owner = await customer()
+    const draft = await service.createDraft(owner.id, body())
+    await service.cancel(owner.id, draft.id)
+    expect(await service.cancel(owner.id, draft.id)).toEqual({
+      ok: false,
+      error: 'invalid_transition',
+    })
+
+    for (const status of ['accepted', 'scheduled', 'in_progress', 'completed', 'paid'] as const) {
+      const other = await service.createDraft(owner.id, body())
+      await db.update(intervention).set({ status }).where(eq(intervention.id, other.id))
+      expect(await service.cancel(owner.id, other.id)).toEqual({
+        ok: false,
+        error: 'invalid_transition',
+      })
+    }
+  })
+
+  it("refuses someone else's request and an unknown one", async () => {
+    const { request } = await submitted()
+    const stranger = await customer()
+    expect(await service.cancel(stranger.id, request.id)).toEqual({ ok: false, error: 'forbidden' })
+    expect(await service.cancel(stranger.id, 'nope')).toEqual({ ok: false, error: 'not_found' })
+  })
+})
+
+describe('answer', () => {
+  it('lets the artisan accept or decline once', async () => {
+    const { target, request } = await submitted()
+    const result = await service.answer(target.id, request.id, 'accepted')
+    expect(result).toMatchObject({
+      ok: true,
+      value: { interventionId: request.id, artisanId: target.workerId, status: 'accepted' },
+    })
+    expect(await service.answer(target.id, request.id, 'declined')).toEqual({
+      ok: false,
+      error: 'invalid_transition',
+    })
+
+    const other = await submitted()
+    expect(await service.answer(other.target.id, other.request.id, 'declined')).toMatchObject({
+      ok: true,
+      value: { status: 'declined' },
+    })
+  })
+
+  it('rejects an answer on a cancelled request', async () => {
+    const { owner, target, request } = await submitted()
+    await service.cancel(owner.id, request.id)
+    expect(await service.answer(target.id, request.id, 'accepted')).toEqual({
+      ok: false,
+      error: 'invalid_transition',
+    })
+  })
+
+  it('refuses an artisan the request was not sent to, and unknown requests', async () => {
+    const { request } = await submitted()
+    const stranger = await worker()
+    expect(await service.answer(stranger.id, request.id, 'accepted')).toEqual({
+      ok: false,
+      error: 'forbidden',
+    })
+    expect(await service.answer(stranger.id, 'nope', 'accepted')).toEqual({
+      ok: false,
+      error: 'not_found',
+    })
   })
 })

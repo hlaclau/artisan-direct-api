@@ -71,7 +71,7 @@ export const submissionSchema = z.object({
   id: z.string(),
   interventionId: z.string(),
   artisanId: z.string(),
-  status: z.enum(['pending', 'quoted', 'declined']),
+  status: z.enum(['pending', 'quoted', 'accepted', 'declined']),
   createdAt: z.string().datetime(),
 })
 
