@@ -181,7 +181,6 @@ GitHub Actions runs lint, format, typecheck, test and build as parallel jobs on 
 
 - [Architecture](docs/architecture.md)
 - [Domain model](docs/domain-model.md) (bounded contexts, aggregates, glossary)
-- [Project status](docs/PROJECT_STATUS.md)
 - [Database schema](docs/database-schema.svg)
 
 ## Links
