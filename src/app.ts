@@ -10,6 +10,7 @@ import { roleRoutes } from './modules/account/role.routes.ts'
 import { artisansRouter } from './modules/artisans/artisans.routes.ts'
 import { artisansSearchRouter } from './modules/artisans/search/search.routes.ts'
 import { interventionsRouter } from './modules/interventions/interventions.routes.ts'
+import { quotesRouter } from './modules/quotes/quotes.routes.ts'
 import { tradesRouter } from './modules/trades/trades.routes.ts'
 
 export const app = new OpenAPIHono()
@@ -36,6 +37,7 @@ app.route('/api/artisans', artisansSearchRouter)
 app.route('/api/artisans', artisansRouter)
 app.route('/api/trades', tradesRouter)
 app.route('/api/interventions', interventionsRouter)
+app.route('/api/quotes', quotesRouter)
 
 const authBasePath = '/api/auth'
 let authSchema: ReturnType<typeof auth.api.generateOpenAPISchema> | undefined
