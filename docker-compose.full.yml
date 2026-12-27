@@ -1,0 +1,51 @@
+# Full stack (PostGIS + API + web client) in containers.
+# Expects the two repos side by side:
+#   ./artisan-direct-api   (this repo)
+#   ./artisan-direct-client
+# Usage: docker compose -f docker-compose.full.yml up --build
+# Web: http://localhost:5173 - API: http://localhost:3000/docs
+name: artisan-direct-full
+
+services:
+  postgres:
+    image: imresamu/postgis:17-3.5
+    environment:
+      POSTGRES_USER: artisan
+      POSTGRES_PASSWORD: artisan
+      POSTGRES_DB: artisan_direct
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U artisan -d artisan_direct']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://artisan:artisan@postgres:5432/artisan_direct
+      BETTER_AUTH_URL: http://localhost:3000
+      TRUSTED_ORIGIN: http://localhost:5173
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-local-dev-secret-change-me-32-chars-min}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    ports:
+      - '3000:3000'
+
+  web:
+    build:
+      context: ../artisan-direct-client
+      args:
+        # inlined in the bundle at build time, must be reachable from the browser
+        VITE_API_URL: http://localhost:3000
+    depends_on:
+      - api
+    ports:
+      - '5173:80'
+
+volumes:
+  postgres-data:
