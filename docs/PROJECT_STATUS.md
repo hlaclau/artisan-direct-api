@@ -30,7 +30,7 @@ Epics ADP-4 (moderation) and ADP-12 (urgency) are cancelled.
 | client | #14     | Account edit                                                                      | benedict123451 | sarahkenne         |
 | client | #18     | Routes doc, env example, quickstart (ADP-131, 168)                                | hlaclau        | nicolascarbo       |
 
-Other agents may open further PRs (quotes, artisan search UI, interventions inbox); check `gh pr list` in both repos.
+Further PRs are open for quotes, the artisan search UI and the interventions inbox; check `gh pr list` in both repos.
 
 ## How to run
 
