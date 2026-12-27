@@ -141,7 +141,12 @@ export const interventionStatus = pgEnum('intervention_status', [
 
 export const interventionUrgency = pgEnum('intervention_urgency', ['low', 'normal', 'urgent'])
 
-export const submissionStatus = pgEnum('submission_status', ['pending', 'quoted', 'declined'])
+export const submissionStatus = pgEnum('submission_status', [
+  'pending',
+  'quoted',
+  'accepted',
+  'declined',
+])
 
 export const quoteStatus = pgEnum('quote_status', [
   'draft',

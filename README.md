@@ -19,6 +19,25 @@ This repository contains the API and business logic.
 - [mise](https://mise.jdx.dev) – tool versions and tasks
 - [Docker Compose](https://docs.docker.com/compose/) – local PostgreSQL/PostGIS
 
+## Quickstart
+
+Needs [mise](https://mise.jdx.dev) and [Docker](https://docs.docker.com/get-docker/). Checked on a fresh clone:
+
+```sh
+mise install && mise run install
+cp .env.example .env            # set BETTER_AUTH_SECRET (32+ chars)
+mise run services               # PostGIS on :5432
+mise run db:migrate             # tables and trades
+mise run dev                    # http://localhost:3000 (try /health, /docs)
+mise run db:seed:admin          # optional: set ADMIN_EMAIL and ADMIN_PASSWORD in .env first
+```
+
+Then start the web client from [artisan-direct-client](https://github.com/hlaclau/artisan-direct-client) (`cp .env.example .env && mise run dev`, http://localhost:5173). Or run the whole stack in containers, with both repos cloned side by side:
+
+```sh
+docker compose -f docker-compose.full.yml up --build   # web :5173, API :3000
+```
+
 ## Getting started
 
 1. Install [mise](https://mise.jdx.dev/getting-started.html) and [Docker](https://docs.docker.com/get-docker/)
@@ -64,6 +83,8 @@ Copy `.env.example` to `.env`.
 | `BETTER_AUTH_SECRET`   | Random string of 32+ characters, signs sessions                                     |
 | `GOOGLE_CLIENT_ID`     | Google OAuth client ID                                                              |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret                                                          |
+| `ADMIN_EMAIL`          | Email of the admin created by `mise run db:seed:admin`                              |
+| `ADMIN_PASSWORD`       | Password of that admin                                                              |
 
 ## API contract
 
@@ -155,6 +176,12 @@ Testcontainers uses your active Docker context automatically (Colima, OrbStack a
 ## CI
 
 GitHub Actions runs lint, format, typecheck, test and build as parallel jobs on every Pull Request and on `master`. Run `mise run ci` locally to run them all before pushing.
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Domain model](docs/domain-model.md) (bounded contexts, aggregates, glossary)
+- [Database schema](docs/database-schema.svg)
 
 ## Links
 

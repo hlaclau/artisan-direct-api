@@ -2,7 +2,7 @@ import { eq, inArray } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { app } from '../../app.ts'
 import { db } from '../../db/index.ts'
-import { trade, user, workerProfile } from '../../db/schema.ts'
+import { intervention, trade, user, workerProfile } from '../../db/schema.ts'
 
 const password = 'correct-horse-battery'
 const emails: string[] = []
@@ -254,6 +254,9 @@ describe('PATCH /api/interventions/:id', () => {
     await call(owner.cookie, 'POST', `/api/interventions/${draft.id}/submissions`, {
       artisanIds: [worker.workerId],
     })
+    // Still editable while submitted, locked once accepted.
+    expect((await patch(owner.cookie, draft.id)).status).toBe(200)
+    await db.update(intervention).set({ status: 'accepted' }).where(eq(intervention.id, draft.id))
     expect((await patch(owner.cookie, draft.id)).status).toBe(409)
   })
 })
@@ -327,5 +330,79 @@ describe('POST /api/interventions/:id/submissions', () => {
     expect((await send(owner.cookie, draft.id, ['nope'])).status).toBe(404)
     expect((await send(owner.cookie, draft.id, [worker.workerId])).status).toBe(201)
     expect((await send(owner.cookie, draft.id, [worker.workerId])).status).toBe(409)
+  })
+})
+
+const sendTo = async (workerId: string) => {
+  const owner = await createSession('customer')
+  const draft = await createDraft(owner.cookie)
+  await call(owner.cookie, 'POST', `/api/interventions/${draft.id}/submissions`, {
+    artisanIds: [workerId],
+  })
+  return { owner, id: draft.id }
+}
+
+describe('POST /api/interventions/:id/cancel', () => {
+  it('cancels, then answers 409 on a second attempt', async () => {
+    const owner = await createSession('customer')
+    const draft = await createDraft(owner.cookie)
+    const url = `/api/interventions/${draft.id}/cancel`
+
+    const res = await call(owner.cookie, 'POST', url)
+    expect(res.status).toBe(200)
+    expect(((await res.json()) as { status: string }).status).toBe('cancelled')
+    expect((await call(owner.cookie, 'POST', url)).status).toBe(409)
+  })
+
+  it('answers 401, 403 and 404', async () => {
+    const owner = await createSession('customer')
+    const stranger = await createSession('customer')
+    const worker = await approvedWorker()
+    const draft = await createDraft(owner.cookie)
+    const url = `/api/interventions/${draft.id}/cancel`
+
+    expect((await call(null, 'POST', url)).status).toBe(401)
+    expect((await call(stranger.cookie, 'POST', url)).status).toBe(403)
+    expect((await call(worker.cookie, 'POST', url)).status).toBe(403)
+    expect((await call(owner.cookie, 'POST', '/api/interventions/unknown/cancel')).status).toBe(404)
+  })
+})
+
+describe.each(['accept', 'decline'] as const)('POST /api/interventions/:id/%s', (action) => {
+  it('records the answer once', async () => {
+    const worker = await approvedWorker()
+    const { id } = await sendTo(worker.workerId)
+    const url = `/api/interventions/${id}/${action}`
+
+    const res = await call(worker.cookie, 'POST', url)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      interventionId: id,
+      status: action === 'accept' ? 'accepted' : 'declined',
+    })
+    expect((await call(worker.cookie, 'POST', url)).status).toBe(409)
+  })
+
+  it('answers 409 on a cancelled request', async () => {
+    const worker = await approvedWorker()
+    const { owner, id } = await sendTo(worker.workerId)
+    await call(owner.cookie, 'POST', `/api/interventions/${id}/cancel`)
+    expect((await call(worker.cookie, 'POST', `/api/interventions/${id}/${action}`)).status).toBe(
+      409,
+    )
+  })
+
+  it('answers 401, 403 and 404', async () => {
+    const worker = await approvedWorker()
+    const other = await approvedWorker()
+    const { owner, id } = await sendTo(worker.workerId)
+    const url = `/api/interventions/${id}/${action}`
+
+    expect((await call(null, 'POST', url)).status).toBe(401)
+    expect((await call(owner.cookie, 'POST', url)).status).toBe(403)
+    expect((await call(other.cookie, 'POST', url)).status).toBe(403)
+    expect((await call(worker.cookie, 'POST', `/api/interventions/unknown/${action}`)).status).toBe(
+      404,
+    )
   })
 })

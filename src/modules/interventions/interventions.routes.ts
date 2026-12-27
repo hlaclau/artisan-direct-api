@@ -87,14 +87,15 @@ const updateRouteDef = createRoute({
   path: '/{id}',
   tags: ['Interventions'],
   summary: 'Update an intervention request',
-  description: 'Partial update, only while the status is `draft`.',
+  description:
+    'Partial update, while the status is `draft`, `submitted` or `quoted` (not yet accepted).',
   request: { params: idParamSchema, body: jsonBody(updateBodySchema) },
   responses: {
     200: jsonResponse('The updated intervention', interventionSchema),
     401: { description: 'Not signed in' },
     403: { description: 'Not your intervention' },
     404: jsonResponse('Unknown intervention', errorSchema),
-    409: jsonResponse('The intervention is no longer a draft', errorSchema),
+    409: jsonResponse('The intervention can no longer be edited', errorSchema),
   },
 })
 
@@ -129,6 +130,41 @@ const submitRouteDef = createRoute({
     409: jsonResponse('The intervention is not a draft', errorSchema),
   },
 })
+
+const cancelRouteDef = createRoute({
+  method: 'post',
+  path: '/{id}/cancel',
+  tags: ['Interventions'],
+  summary: 'Cancel an intervention request',
+  description: 'Allowed from `draft`, `submitted` and `quoted`. Moves it to `cancelled`.',
+  request: { params: idParamSchema },
+  responses: {
+    200: jsonResponse('The cancelled intervention', interventionSchema),
+    401: { description: 'Not signed in' },
+    403: { description: 'Not your intervention' },
+    404: jsonResponse('Unknown intervention', errorSchema),
+    409: jsonResponse('The intervention can no longer be cancelled', errorSchema),
+  },
+})
+
+const answerRouteDef = (decision: 'accept' | 'decline') =>
+  createRoute({
+    method: 'post',
+    path: `/{id}/${decision}`,
+    tags: ['Interventions'],
+    summary: `${decision === 'accept' ? 'Accept' : 'Decline'} an intervention request`,
+    description: `Artisan only, for a request sent to them. Marks their submission \`${decision === 'accept' ? 'accepted' : 'declined'}\`.`,
+    request: { params: idParamSchema },
+    responses: {
+      200: jsonResponse('The updated submission', submissionSchema),
+      401: { description: 'Not signed in' },
+      403: { description: 'Not an artisan, or request not sent to you' },
+      404: jsonResponse('Unknown intervention', errorSchema),
+      409: jsonResponse('Already answered, or the request is closed', errorSchema),
+    },
+  })
+const acceptRouteDef = answerRouteDef('accept')
+const declineRouteDef = answerRouteDef('decline')
 
 type Env = {
   Variables: {
@@ -192,11 +228,13 @@ interventionsRouter.openapi(getRouteDef, async (c) => {
 
 interventionsRouter.openapi(updateRouteDef, async (c) => {
   const user = requireCustomer(c.get('session'))
-  const result = await service.updateDraft(user.id, c.req.valid('param').id, c.req.valid('json'))
+  const result = await service.updateRequest(user.id, c.req.valid('param').id, c.req.valid('json'))
 
   if (result.ok) return c.json(result.value, 200)
   if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
-  if (result.error === 'not_draft') return c.json({ message: 'Only a draft can be updated' }, 409)
+  if (result.error === 'not_editable') {
+    return c.json({ message: 'An accepted or closed request can no longer be updated' }, 409)
+  }
   throw new HTTPException(403)
 })
 
@@ -222,5 +260,52 @@ interventionsRouter.openapi(submitRouteDef, async (c) => {
   if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
   if (result.error === 'artisan_not_found') return c.json({ message: 'Artisan not found' }, 404)
   if (result.error === 'not_draft') return c.json({ message: 'Only a draft can be submitted' }, 409)
+  throw new HTTPException(403)
+})
+
+interventionsRouter.openapi(cancelRouteDef, async (c) => {
+  const user = requireCustomer(c.get('session'))
+  const result = await service.cancel(user.id, c.req.valid('param').id)
+
+  if (result.ok) return c.json(result.value, 200)
+  if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
+  if (result.error === 'invalid_transition') {
+    return c.json({ message: 'This request can no longer be cancelled' }, 409)
+  }
+  throw new HTTPException(403)
+})
+
+const requireArtisan = (session: Env['Variables']['session']) => {
+  const user = currentUser(session)
+  if (user.role !== 'worker') throw new HTTPException(403)
+  return user
+}
+
+const answerHandler =
+  (decision: 'accepted' | 'declined') =>
+  async (c: { get: (k: 'session') => Env['Variables']['session'] }, id: string) => {
+    const user = requireArtisan(c.get('session'))
+    return service.answer(user.id, id, decision)
+  }
+const answerAccept = answerHandler('accepted')
+const answerDecline = answerHandler('declined')
+
+interventionsRouter.openapi(acceptRouteDef, async (c) => {
+  const result = await answerAccept(c, c.req.valid('param').id)
+  if (result.ok) return c.json(result.value, 200)
+  if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
+  if (result.error === 'invalid_transition') {
+    return c.json({ message: 'This request can no longer be answered' }, 409)
+  }
+  throw new HTTPException(403)
+})
+
+interventionsRouter.openapi(declineRouteDef, async (c) => {
+  const result = await answerDecline(c, c.req.valid('param').id)
+  if (result.ok) return c.json(result.value, 200)
+  if (result.error === 'not_found') return c.json({ message: 'Intervention not found' }, 404)
+  if (result.error === 'invalid_transition') {
+    return c.json({ message: 'This request can no longer be answered' }, 409)
+  }
   throw new HTTPException(403)
 })

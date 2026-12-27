@@ -14,11 +14,33 @@ import type {
 type InterventionRow = typeof intervention.$inferSelect
 type SubmissionRow = typeof interventionSubmission.$inferSelect
 
-export type Failure = 'not_found' | 'forbidden' | 'not_draft' | 'artisan_not_found'
+export type Failure =
+  | 'not_found'
+  | 'forbidden'
+  | 'not_draft'
+  | 'artisan_not_found'
+  | 'invalid_transition'
+  | 'not_editable'
 export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 
 const ok = <T>(value: T): Result<T> => ({ ok: true, value })
 const fail = <T = never>(error: Failure): Result<T> => ({ ok: false, error })
+
+type Status = InterventionRow['status']
+
+// Allowed customer-side moves. Everything after `accepted` is driven by other flows
+// (quotes, planning, payment), so a customer can no longer cancel from there.
+const transitions: Partial<Record<Status, Status[]>> = {
+  draft: ['submitted', 'cancelled'],
+  submitted: ['quoted', 'cancelled'],
+  quoted: ['accepted', 'cancelled'],
+}
+const canMove = (from: Status, to: Status) => transitions[from]?.includes(to) ?? false
+
+// A request can be edited until a quote is accepted.
+const editable: Status[] = ['draft', 'submitted', 'quoted']
+// An artisan can answer a request that is still open.
+const answerable: Status[] = ['submitted', 'quoted']
 
 const toCoordinate = (value: string | null) => (value === null ? null : Number(value))
 const toNumeric = (value: number | null | undefined) => (value == null ? null : value.toFixed(7))
@@ -143,13 +165,14 @@ export const findVisible = async (caller: Caller, id: string): Promise<Result<In
   return submission ? ok(toDto(row)) : fail('forbidden')
 }
 
-export const updateDraft = async (
+export const updateRequest = async (
   customerId: string,
   id: string,
   body: UpdateBody,
 ): Promise<Result<InterventionDto>> => {
   const owned = await loadOwned(id, customerId)
   if (!owned.ok) return owned
+  if (!editable.includes(owned.value.status)) return fail('not_editable')
 
   const [row] = await db
     .update(intervention)
@@ -165,9 +188,9 @@ export const updateDraft = async (
         longitude: toNumeric(body.address.longitude),
       }),
     })
-    .where(and(eq(intervention.id, id), eq(intervention.status, 'draft')))
+    .where(and(eq(intervention.id, id), inArray(intervention.status, editable)))
     .returning()
-  return row ? ok(toDto(row)) : fail('not_draft')
+  return row ? ok(toDto(row)) : fail('not_editable')
 }
 
 export const deleteDraft = async (customerId: string, id: string): Promise<Result<true>> => {
@@ -179,6 +202,52 @@ export const deleteDraft = async (customerId: string, id: string): Promise<Resul
     .where(and(eq(intervention.id, id), eq(intervention.status, 'draft')))
     .returning({ id: intervention.id })
   return deleted.length > 0 ? ok(true) : fail('not_draft')
+}
+
+// The customer withdraws the request; only legal from the statuses that allow it.
+export const cancel = async (customerId: string, id: string): Promise<Result<InterventionDto>> => {
+  const owned = await loadOwned(id, customerId)
+  if (!owned.ok) return owned
+  if (!canMove(owned.value.status, 'cancelled')) return fail('invalid_transition')
+
+  const [row] = await db
+    .update(intervention)
+    .set({ status: 'cancelled' })
+    .where(and(eq(intervention.id, id), eq(intervention.status, owned.value.status)))
+    .returning()
+  return row ? ok(toDto(row)) : fail('invalid_transition')
+}
+
+// The artisan answers a request sent to them. Only a pending answer on an open request counts.
+export const answer = async (
+  callerId: string,
+  id: string,
+  decision: 'accepted' | 'declined',
+): Promise<Result<SubmissionDto>> => {
+  const [row] = await db.select().from(intervention).where(eq(intervention.id, id))
+  if (!row) return fail('not_found')
+
+  const [submission] = await db
+    .select({ id: interventionSubmission.id, status: interventionSubmission.status })
+    .from(interventionSubmission)
+    .innerJoin(workerProfile, eq(workerProfile.id, interventionSubmission.workerId))
+    .where(and(eq(interventionSubmission.interventionId, id), eq(workerProfile.userId, callerId)))
+  if (!submission) return fail('forbidden')
+  if (submission.status !== 'pending' || !answerable.includes(row.status)) {
+    return fail('invalid_transition')
+  }
+
+  const [updated] = await db
+    .update(interventionSubmission)
+    .set({ status: decision })
+    .where(
+      and(
+        eq(interventionSubmission.id, submission.id),
+        eq(interventionSubmission.status, 'pending'),
+      ),
+    )
+    .returning()
+  return updated ? ok(toSubmissionDto(updated)) : fail('invalid_transition')
 }
 
 // Sends a draft to the given artisans and moves it to `submitted`, atomically.
@@ -199,6 +268,8 @@ export const submitDraft = async (
       and(inArray(workerProfile.id, artisanIds), eq(workerProfile.validationStatus, 'approved')),
     )
   if (artisans.length !== artisanIds.length) return fail('artisan_not_found')
+
+  if (!canMove(owned.value.status, 'submitted')) return fail('not_draft')
 
   const submissions = await db.transaction(async (tx) => {
     const moved = await tx
