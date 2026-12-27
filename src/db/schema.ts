@@ -11,6 +11,7 @@ import {
   time,
   varchar,
   unique,
+  date,
 } from 'drizzle-orm/pg-core'
 
 /* -------------------------------------------------------------------------- */
@@ -141,6 +142,14 @@ export const interventionStatus = pgEnum('intervention_status', [
 export const interventionUrgency = pgEnum('intervention_urgency', ['low', 'normal', 'urgent'])
 
 export const submissionStatus = pgEnum('submission_status', ['pending', 'quoted', 'declined'])
+
+export const quoteStatus = pgEnum('quote_status', [
+  'draft',
+  'sent',
+  'accepted',
+  'declined',
+  'expired',
+])
 
 /* -------------------------------------------------------------------------- */
 /*                                Worker tables                               */
@@ -366,6 +375,54 @@ export const interventionSubmission = pgTable(
 )
 
 /* -------------------------------------------------------------------------- */
+/*                                Quote tables                                */
+/* -------------------------------------------------------------------------- */
+
+// An artisan's quote for an intervention request sent to them
+export const quote = pgTable(
+  'quote',
+  {
+    id: text('id').primaryKey(),
+    interventionId: text('intervention_id')
+      .notNull()
+      .references(() => intervention.id, { onDelete: 'cascade' }),
+    workerId: text('worker_id')
+      .notNull()
+      .references(() => workerProfile.id, { onDelete: 'cascade' }),
+    message: text('message'),
+    validUntil: date('valid_until', { mode: 'string' }).notNull(),
+    // Amount in euro cents, computed from the lines
+    totalCents: integer('total_cents').notNull(),
+    status: quoteStatus('status').notNull().default('draft'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at')
+      .defaultNow()
+      .$onUpdate(() => /* @__PURE__ */ new Date())
+      .notNull(),
+  },
+  (table) => [
+    unique('quote_intervention_worker_unique').on(table.interventionId, table.workerId),
+    index('quote_workerId_idx').on(table.workerId),
+    index('quote_status_idx').on(table.status),
+  ],
+)
+
+export const quoteLine = pgTable(
+  'quote_line',
+  {
+    id: text('id').primaryKey(),
+    quoteId: text('quote_id')
+      .notNull()
+      .references(() => quote.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull(),
+    label: text('label').notNull(),
+    quantity: numeric('quantity', { precision: 10, scale: 2 }).notNull(),
+    unitPriceCents: integer('unit_price_cents').notNull(),
+  },
+  (table) => [index('quote_line_quoteId_idx').on(table.quoteId)],
+)
+
+/* -------------------------------------------------------------------------- */
 /*                                  Relations                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -456,5 +513,24 @@ export const interventionSubmissionRelations = relations(interventionSubmission,
   worker: one(workerProfile, {
     fields: [interventionSubmission.workerId],
     references: [workerProfile.id],
+  }),
+}))
+
+export const quoteRelations = relations(quote, ({ one, many }) => ({
+  intervention: one(intervention, {
+    fields: [quote.interventionId],
+    references: [intervention.id],
+  }),
+  worker: one(workerProfile, {
+    fields: [quote.workerId],
+    references: [workerProfile.id],
+  }),
+  lines: many(quoteLine),
+}))
+
+export const quoteLineRelations = relations(quoteLine, ({ one }) => ({
+  quote: one(quote, {
+    fields: [quoteLine.quoteId],
+    references: [quote.id],
   }),
 }))
