@@ -152,6 +152,34 @@ const getRouteDef = createRoute({
   },
 })
 
+const statusSchema = z.object({
+  id: z.string(),
+  validationStatus: z.enum(['pending', 'approved', 'rejected']),
+  validationReason: z.string().nullable(),
+})
+
+const getStatusRouteDef = createRoute({
+  method: 'get',
+  path: '/{id}/status',
+  tags: ['Artisans'],
+  summary: 'Get the validation status of my artisan profile',
+  description:
+    'Returns `pending`, `approved` or `rejected` (with the reason). A worker can only read the status of their own profile: any other id answers 404.',
+  request: { params: z.object({ id: z.string() }) },
+  responses: {
+    200: {
+      description: 'The validation status of the profile',
+      content: { 'application/json': { schema: statusSchema } },
+    },
+    401: { description: 'Not signed in' },
+    403: { description: 'Only workers have an artisan profile' },
+    404: {
+      description: 'No complete artisan profile with this id belongs to the signed-in worker',
+      content: { 'application/json': { schema: errorSchema } },
+    },
+  },
+})
+
 type Env = {
   Variables: {
     session: typeof auth.$Infer.Session | null
@@ -238,4 +266,23 @@ artisansRouter.openapi(getRouteDef, async (c) => {
     .where(and(eq(workerProfile.userId, session.user.id), completeProfile))
   if (!row) return c.json({ message: 'Artisan profile not found' }, 404)
   return c.json(serialize(row), 200)
+})
+
+artisansRouter.openapi(getStatusRouteDef, async (c) => {
+  const session = c.get('session')
+  if (!session) throw new HTTPException(401)
+
+  const { id } = c.req.valid('param')
+  const [row] = await db
+    .select({
+      id: workerProfile.id,
+      validationStatus: workerProfile.validationStatus,
+      validationReason: workerProfile.validationReason,
+    })
+    .from(workerProfile)
+    .where(
+      and(eq(workerProfile.id, id), eq(workerProfile.userId, session.user.id), completeProfile),
+    )
+  if (!row) return c.json({ message: 'Artisan profile not found' }, 404)
+  return c.json(row, 200)
 })
