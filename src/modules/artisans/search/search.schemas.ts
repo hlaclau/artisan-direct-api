@@ -36,6 +36,10 @@ export const searchQuerySchema = z
     lng: z.coerce.number().min(-180).max(180).optional(),
     minRating: z.coerce.number().min(1).max(5).optional(),
     maxHourlyRate: z.coerce.number().min(0).optional(),
+    maxDistanceKm: z.coerce.number().positive().optional().openapi({
+      description:
+        'Maximum distance in km from the searched point. Needs `lat` and `lng`: artisans farther away are dropped.',
+    }),
     sort: z.enum(['relevance', 'distance', 'rating', 'price']).default('relevance'),
     page: z.coerce.number().int().min(1).default(1),
     pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -50,6 +54,13 @@ export const searchQuerySchema = z
     }
     if (query.sort === 'distance' && query.lat === undefined) {
       ctx.addIssue({ code: 'custom', message: 'sort=distance needs lat and lng', path: ['sort'] })
+    }
+    if (query.maxDistanceKm !== undefined && query.lat === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'maxDistanceKm needs lat and lng',
+        path: ['maxDistanceKm'],
+      })
     }
   })
 
