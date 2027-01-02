@@ -424,3 +424,112 @@ describe('GET /api/artisans/me', () => {
     expect(secondProfile.id).not.toBe(firstProfile.id)
   })
 })
+
+const getStatus = (cookie: string | undefined, id: string) =>
+  app.request(`/api/artisans/${id}/status`, { headers: cookie ? { cookie } : {} })
+
+describe('GET /api/artisans/:id/status', () => {
+  it('returns 401 without a session cookie', async () => {
+    const res = await getStatus(undefined, 'any-id')
+
+    expect(res.status).toBe(401)
+  })
+
+  it('returns 403 when the role is not worker', async () => {
+    const [customer, admin] = await Promise.all([
+      getStatus(sessions.customer.cookie, 'any-id'),
+      getStatus(sessions.admin.cookie, 'any-id'),
+    ])
+
+    expect(customer.status).toBe(403)
+    expect(admin.status).toBe(403)
+  })
+
+  it('returns 404 for an unknown id', async () => {
+    const worker = await createSessionCookie('worker')
+
+    const res = await getStatus(worker.cookie, 'does-not-exist')
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ message: 'Artisan profile not found' })
+  })
+
+  it('returns 404 while the initial profile is still incomplete', async () => {
+    const worker = await createSessionCookie('worker')
+    const [row] = await db
+      .select({ id: workerProfile.id })
+      .from(workerProfile)
+      .where(eq(workerProfile.userId, worker.userId))
+
+    const res = await getStatus(worker.cookie, row?.id ?? 'missing')
+
+    expect(res.status).toBe(404)
+  })
+
+  it('returns pending for a freshly created profile', async () => {
+    const worker = await createSessionCookie('worker')
+    const created = (await (await postArtisan(worker.cookie, payload())).json()) as Artisan
+
+    const res = await getStatus(worker.cookie, created.id)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      id: created.id,
+      validationStatus: 'pending',
+      validationReason: null,
+    })
+  })
+
+  it('returns approved once an admin approved the profile', async () => {
+    const worker = await createSessionCookie('worker')
+    const created = (await (await postArtisan(worker.cookie, payload())).json()) as Artisan
+    await db
+      .update(workerProfile)
+      .set({ validationStatus: 'approved' })
+      .where(eq(workerProfile.userId, worker.userId))
+
+    const res = await getStatus(worker.cookie, created.id)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      id: created.id,
+      validationStatus: 'approved',
+      validationReason: null,
+    })
+  })
+
+  it('returns rejected with the reason', async () => {
+    const worker = await createSessionCookie('worker')
+    const created = (await (await postArtisan(worker.cookie, payload())).json()) as Artisan
+    await db
+      .update(workerProfile)
+      .set({ validationStatus: 'rejected', validationReason: 'SIRET not found' })
+      .where(eq(workerProfile.userId, worker.userId))
+
+    const res = await getStatus(worker.cookie, created.id)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      id: created.id,
+      validationStatus: 'rejected',
+      validationReason: 'SIRET not found',
+    })
+  })
+
+  it("answers 404 for another worker's profile, whatever its status", async () => {
+    const [owner, other] = await Promise.all([
+      createSessionCookie('worker'),
+      createSessionCookie('worker'),
+    ])
+    const created = (await (await postArtisan(owner.cookie, payload())).json()) as Artisan
+    await db
+      .update(workerProfile)
+      .set({ validationStatus: 'rejected', validationReason: 'private' })
+      .where(eq(workerProfile.userId, owner.userId))
+
+    const res = await getStatus(other.cookie, created.id)
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ message: 'Artisan profile not found' })
+  })
+})
