@@ -304,7 +304,7 @@ const replaceRouteDef = createRoute({
   tags: ['Artisans'],
   summary: 'Replace my artisan profile',
   description:
-    'Replaces the editable fields of the signed-in worker profile once it has been finalized with `POST /api/artisans`. The body is the same as for the create route: optional fields that are omitted or null are reset (description to null, country to France, coordinates to null, serviceRadiusKm to 20). The validation status and reason never change here: an approved or rejected profile keeps its status, and an admin remains the only one who can change it.',
+    'Replaces the editable fields of the signed-in worker profile once it has been finalized with `POST /api/artisans`. The body is the same as for the create route: optional fields that are omitted or null are reset (description to null, country to France, coordinates to null, serviceRadiusKm to 20). The validation status and reason never change here: an approved or rejected profile keeps its status, so an approved artisan who edits their profile stays approved. After a rejection, correct the profile with this route, then ask for a new validation with `POST /api/artisans/me/resubmit`.',
   request: {
     body: {
       required: true,
@@ -362,4 +362,57 @@ artisansRouter.openapi(replaceRouteDef, async (c) => {
     }
     throw error
   }
+})
+
+const resubmitRouteDef = createRoute({
+  method: 'post',
+  path: '/me/resubmit',
+  tags: ['Artisans'],
+  summary: 'Ask for a new validation after a rejection',
+  description:
+    'Puts the rejected profile of the signed-in worker back to `pending`: the rejection reason is cleared and the profile joins the admin queue again. Nothing else changes, so correct the profile first with `PUT /api/artisans/me`. Only a rejected profile can be resubmitted. An admin decides again: until the profile is approved the artisan stays out of the search and the requests.',
+  responses: {
+    200: {
+      description: 'The profile is pending again',
+      content: { 'application/json': { schema: artisanSchema } },
+    },
+    401: { description: 'Not signed in' },
+    403: { description: 'Only workers can resubmit an artisan profile' },
+    404: {
+      description: 'The worker has not created a complete artisan profile yet',
+      content: { 'application/json': { schema: errorSchema } },
+    },
+    409: {
+      description: 'The profile is not rejected (pending or approved): nothing to resubmit',
+      content: { 'application/json': { schema: errorSchema } },
+    },
+  },
+})
+
+artisansRouter.openapi(resubmitRouteDef, async (c) => {
+  const session = c.get('session')
+  if (!session) throw new HTTPException(401)
+
+  const userId = session.user.id
+
+  // One conditional update: of two simultaneous calls only one finds the profile still rejected
+  const [resubmitted] = await db
+    .update(workerProfile)
+    .set({ validationStatus: 'pending', validationReason: null })
+    .where(
+      and(
+        eq(workerProfile.userId, userId),
+        eq(workerProfile.validationStatus, 'rejected'),
+        completeProfile,
+      ),
+    )
+    .returning()
+  if (resubmitted) return c.json(serialize(resubmitted), 200)
+
+  const [existing] = await db
+    .select({ id: workerProfile.id })
+    .from(workerProfile)
+    .where(and(eq(workerProfile.userId, userId), completeProfile))
+  if (!existing) return c.json({ message: 'Artisan profile not found' }, 404)
+  return c.json({ message: 'Only a rejected profile can be resubmitted' }, 409)
 })

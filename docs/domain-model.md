@@ -1,4 +1,4 @@
-# Domain model (ADP-25, ADP-33, ADP-37, ADP-38)
+# Domain model (ADP-25, ADP-33, ADP-37, ADP-38, ADP-118)
 
 Based on the code in `src/` (state of `master`) and the Jira backlog. Code is in English, business terms keep their French name (see the glossary). Planned parts are marked _planned_.
 
@@ -7,7 +7,7 @@ Based on the code in `src/` (state of `master`) and the Jira backlog. Code is in
 | Context                                   | Code                                                      | Responsibility                                                               | Status  |
 | ----------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------- | ------- |
 | Identity and access                       | `src/auth.ts`, `src/middlewares/`, `src/modules/account/` | Accounts, sessions, sign-up with role, roles (customer, worker, admin), bans | done    |
-| Artisan profile                           | `src/modules/artisans/`, `src/modules/admin/`             | Artisan company profile, completeness, validation by an admin                | partial |
+| Artisan profile                           | `src/modules/artisans/`, `src/modules/admin/`             | Artisan company profile, completeness, validation by an admin, resubmission  | partial |
 | Artisan search                            | `src/modules/artisans/search/`                            | Public read model: search by trade and location, public profile              | done    |
 | Intervention request                      | `src/modules/interventions/`, `src/modules/trades/`       | Customer request (draft, sent to several artisans), trades catalogue         | partial |
 | Quote _(planned)_                         | -                                                         | Quote created by the artisan, accepted or declined by the customer           | todo    |
@@ -45,6 +45,10 @@ Relations as implemented today:
 - Value objects: `Siret` (14 digits, unique), `Address` (street, postal code, city, country), `ServiceArea` (departure address and radius).
 - Entities inside the aggregate (tables exist, routes _planned_): `Photo`, `WeeklyAvailability` (day 0-6, start, end), `Document` (type `kbis | identity | insurance | professional_certification | other`, status `pending | verified | rejected`), `Service` with `ServicePrice` (`pricingType` fixed, hourly, daily, per_unit, starting_at, quote; `amount`, `currency`).
 - Invariants: a profile is **complete** when company name, phone, address, departure address, a 14-digit SIRET and a radius are filled. Only complete profiles can be approved, listed in the admin decision queue, or shown in search. A rejection carries a reason.
+- Validation lifecycle (`validationStatus`): a profile starts `pending` (signing up as a worker creates an empty one, finalizing it with `POST /api/artisans` keeps it `pending`). Two actors change it:
+  - the admin decides a complete profile: `approve` gives `approved`, `reject` gives `rejected` with a reason, from any status (a decision can be reversed);
+  - the artisan, after a rejection, corrects the profile (`PUT /api/artisans/me`) then asks for a new validation with `POST /api/artisans/me/resubmit`: `rejected -> pending`, the reason is cleared and the profile is back in the admin queue. This is the only transition the artisan can trigger.
+- Resubmission invariants: it is an explicit action, never a side effect of an edit, so `PUT /api/artisans/me` never changes the status and an approved artisan who edits their phone number stays approved. Only a rejected, complete profile can be resubmitted (`409` for `pending` and `approved`, `404` without a complete profile). It is a single conditional update, so of two simultaneous calls exactly one succeeds, and it changes nothing but the status and the reason. A resubmitted profile is not approved: it stays out of the search and the recipients of requests until an admin approves it.
 
 ### Intervention request
 
@@ -63,7 +67,7 @@ Relations as implemented today:
 
 In business order, from the code and the backlog:
 
-`AccountCreated` -> `RoleChosen` -> `ArtisanProfileSubmitted` -> `ArtisanApproved` / `ArtisanRejected` -> `InterventionDrafted` -> `InterventionSent` -> _QuoteSent_ -> _QuoteAccepted_ / _QuoteDeclined_ -> _AppointmentBooked_ -> _InterventionStarted_ -> _InterventionCompleted_ -> _PaymentReceived_ -> _ReviewPosted_.
+`AccountCreated` -> `RoleChosen` -> `ArtisanProfileSubmitted` -> `ArtisanApproved` / `ArtisanRejected` (-> `ArtisanProfileResubmitted` -> `ArtisanApproved` / `ArtisanRejected` again) -> `InterventionDrafted` -> `InterventionSent` -> _QuoteSent_ -> _QuoteAccepted_ / _QuoteDeclined_ -> _AppointmentBooked_ -> _InterventionStarted_ -> _InterventionCompleted_ -> _PaymentReceived_ -> _ReviewPosted_.
 
 Italic events are planned. None is published on a bus yet: state changes are direct database writes.
 
@@ -81,6 +85,7 @@ Italic events are planned. None is published on a bus yet: state changes are dir
 | Urgence                    | `urgency`                 | `low`, `normal`, `urgent`                                               |
 | Profil complet             | `completeProfile`         | Profile with all mandatory fields; required to be validated and visible |
 | Validation du compte       | `validationStatus`        | `pending`, `approved`, `rejected`, decided by an admin                  |
+| Redépôt                    | `resubmit`                | New validation request after a rejection (`rejected -> pending`)        |
 | Zone d'intervention        | `serviceRadiusKm`         | Departure address and radius the artisan covers                         |
 | Justificatif               | `workerDocuments`         | Legal document (Kbis, ID, insurance, certification)                     |
 | Disponibilité              | `workerAvailabilities`    | Recurring weekly slot                                                   |
