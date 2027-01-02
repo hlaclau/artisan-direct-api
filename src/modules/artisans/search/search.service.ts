@@ -37,7 +37,7 @@ const round1 = (value: number) => Math.round(value * 10) / 10
 
 // Ratings do not exist yet (no reviews table): the rating filter keeps nobody.
 function filterCandidates(candidates: Candidate[], query: SearchQuery) {
-  const { trade, q, lat, lng, minRating, maxHourlyRate } = query
+  const { trade, q, lat, lng, minRating, maxHourlyRate, maxDistanceKm } = query
   let result = candidates
 
   if (trade) {
@@ -57,11 +57,16 @@ function filterCandidates(candidates: Candidate[], query: SearchQuery) {
     )
   }
   if (lat !== undefined && lng !== undefined) {
-    // Only artisans whose service area covers the point stay, with their distance
+    // Only artisans whose service area covers the point stay, with their distance.
+    // The maximum distance applies to the rounded value, the one the client sees.
     result = result.flatMap((c) => {
       if (c.latitude === null || c.longitude === null) return []
       const distance = distanceKm(lat, lng, c.latitude, c.longitude)
-      return distance <= c.serviceRadiusKm ? [{ ...c, distanceKm: round1(distance) }] : []
+      if (distance > c.serviceRadiusKm) return []
+      const rounded = round1(distance)
+      return maxDistanceKm === undefined || rounded <= maxDistanceKm
+        ? [{ ...c, distanceKm: rounded }]
+        : []
     })
   }
   return result
@@ -69,6 +74,9 @@ function filterCandidates(candidates: Candidate[], query: SearchQuery) {
 
 const byName = (a: Candidate, b: Candidate) => a.displayName.localeCompare(b.displayName)
 const byDistance = (a: Candidate, b: Candidate) => (a.distanceKm ?? 0) - (b.distanceKm ?? 0)
+// Best rated first, artisans without a rating (no reviews yet) last
+const byRating = (a: Candidate, b: Candidate) =>
+  (b.ratingAverage ?? -Infinity) - (a.ratingAverage ?? -Infinity)
 const byPrice = (a: Candidate, b: Candidate) =>
   (a.rates.hourlyRate ?? Infinity) - (b.rates.hourlyRate ?? Infinity)
 
@@ -79,7 +87,9 @@ function sortCandidates(candidates: Candidate[], query: SearchQuery) {
       ? byDistance
       : sort === 'price'
         ? byPrice
-        : byName
+        : sort === 'rating'
+          ? byRating
+          : byName
   return [...candidates].sort((a, b) => compare(a, b) || byName(a, b))
 }
 

@@ -57,7 +57,7 @@ Relations as implemented today:
 
 ### Search (read model)
 
-`ArtisanSummary` / `ArtisanProfile` DTOs: display name, trades, rates, rating, distance from the searched point (Haversine over stored coordinates, not PostGIS), photos. Filters: trade, free text (accent-insensitive), location, max hourly rate; sort by relevance, distance, rating or price. Reviews do not exist yet, so ratings are null.
+`ArtisanSummary` / `ArtisanProfile` DTOs: display name, trades, rates, rating, distance from the searched point (Haversine over stored coordinates, not PostGIS), photos. Filters: trade, free text (accent-insensitive), location, maximum distance from that location (`maxDistanceKm`, needs a location), max hourly rate; sort by relevance, distance, rating (best first, unrated last) or price. Reviews do not exist yet, so ratings are null and the rating sort falls back to the name order.
 
 ## Domain events (event storming, ADP-33)
 
